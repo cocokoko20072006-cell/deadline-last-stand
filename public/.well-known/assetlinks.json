@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "com.deadline.laststand",
+        "sha256_cert_fingerprints": ["F8:5A:ED:C8:93:E9:98:9D:5B:47:7E:58:09:F7:9F:0C:A1:1F:A3:97:ED:08:9C:3B:51:2D:2F:AD:0E:A8:77:EA"]
+      }
+    }]
