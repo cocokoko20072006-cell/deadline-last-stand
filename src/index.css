@@ -1,0 +1,97 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #0d0e12;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    overscroll-behavior: none;
+    font-family: "Barlow", "Cairo", system-ui, -apple-system, sans-serif;
+  }
+}
+
+.font-display {
+  font-family: "Barlow Condensed", "Cairo", system-ui, sans-serif;
+}
+
+.font-arabic {
+  font-family: "Cairo", "Barlow", system-ui, sans-serif;
+}
+
+.font-mono-num {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.comic-panel {
+  background: rgba(14, 15, 20, 0.88);
+  border: 2px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 6px 0 rgba(0, 0, 0, 0.45);
+}
+
+.comic-btn {
+  border: 2px solid #09090b;
+  box-shadow: 0 4px 0 #09090b;
+  transition: transform 90ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 90ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 140ms ease;
+}
+
+.comic-btn:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow: 0 1px 0 #09090b;
+}
+
+.comic-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.scroll-panel {
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+}
+
+.scroll-panel::-webkit-scrollbar {
+  width: 6px;
+}
+
+.scroll-panel::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.scroll-panel::-webkit-scrollbar-thumb {
+  background: rgba(245, 158, 11, 0.45);
+  border-radius: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .comic-btn {
+    transition: none;
+  }
+}
+
+.safe-screen-pad {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+  padding-right: max(1rem, env(safe-area-inset-right));
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  padding-left: max(1rem, env(safe-area-inset-left));
+}
+
+.safe-hud-pad {
+  padding-top: max(0.625rem, env(safe-area-inset-top));
+  padding-right: max(0.75rem, env(safe-area-inset-right));
+  padding-bottom: max(0.625rem, env(safe-area-inset-bottom));
+  padding-left: max(0.75rem, env(safe-area-inset-left));
+}
+

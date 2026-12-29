@@ -1,0 +1,6 @@
+{
+  "name": "DEADLINE: LAST STAND",
+  "description": "Mobile-first top-down 2.5D zombie survival shooter with 30 escalating stages, 6 zombie types, upgradeable arsenal, procedural comic-dark visuals, and Web Audio sound effects.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
