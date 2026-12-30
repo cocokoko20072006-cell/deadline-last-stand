@@ -18,6 +18,10 @@ export type ZombieType =
   | 'exploder'
   | 'leaper'
   | 'riot'
+  | 'stalker'
+  | 'medic'
+  | 'juggernaut'
+  | 'phantom'
   | 'boss';
 
 export type ThemeId = 'highway' | 'hospital' | 'deadcity';

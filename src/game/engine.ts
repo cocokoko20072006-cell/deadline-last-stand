@@ -872,19 +872,27 @@ export class GameEngine {
     this.player.x = WORLD_WIDTH / 2;
     this.player.y = WORLD_HEIGHT / 2;
     this.player.angle = -0.25;
-    for (let i = 0; i < 18; i++) {
+    for (let i = 0; i < 20; i++) {
       const type: ZombieType =
         i === 4
           ? 'riot'
           : i === 9
             ? 'leaper'
-            : i % 7 === 0
-              ? 'brute'
-              : i % 5 === 0
-                ? 'runner'
-                : i % 6 === 0
-                  ? 'exploder'
-                  : 'walker';
+            : i === 11
+              ? 'stalker'
+              : i === 13
+                ? 'medic'
+                : i === 15
+                  ? 'juggernaut'
+                  : i === 17
+                    ? 'phantom'
+                    : i % 7 === 0
+                      ? 'brute'
+                      : i % 5 === 0
+                        ? 'runner'
+                        : i % 6 === 0
+                          ? 'exploder'
+                          : 'walker';
       this.spawnZombie(type, true);
     }
   }
@@ -941,7 +949,19 @@ export class GameEngine {
     const waveCfg = stageCfg.waves[this.waveIndex];
     this.spawnQueue = [];
 
-    const types: ZombieType[] = ['walker', 'runner', 'brute', 'spitter', 'exploder'];
+    const types: ZombieType[] = [
+      'walker',
+      'runner',
+      'brute',
+      'spitter',
+      'exploder',
+      'leaper',
+      'riot',
+      'stalker',
+      'medic',
+      'juggernaut',
+      'phantom',
+    ];
     for (const tp of types) {
       const count = waveCfg.counts[tp] || 0;
       for (let i = 0; i < count; i++) this.spawnQueue.push(tp);
@@ -965,6 +985,23 @@ export class GameEngine {
         t(this.save.lang, UI_TEXT.bossWave.en, UI_TEXT.bossWave.ar),
         this.activeBossName,
         '#ef4444'
+      );
+    } else if (this.waveIndex === 0 && (this.stageIndex === 4 || this.stageIndex === 6 || this.stageIndex === 11 || this.stageIndex === 16 || this.stageIndex === 21 || this.stageIndex === 26)) {
+      const introMap: Record<number, { en: string; ar: string; color: string }> = {
+        4: { en: 'LEAPER · Fast pouncer', ar: 'القافز · ينقض عليك بسرعة', color: '#c084fc' },
+        6: { en: 'RIOT SHIELD · Flank or use explosives', ar: 'مدرّع الشغب · يصدّ الرصاص من الأمام', color: '#7dd3fc' },
+        11: { en: 'SHADOW STALKER · Stealth ambusher', ar: 'الشبح المتسلّل · يتخفى ثم ينقض', color: '#a78bfa' },
+        16: { en: 'BIO-HEALER · Kill it first!', ar: 'المُعالِج السام · اقتله أولاً!', color: '#34d399' },
+        21: { en: 'JUGGERNAUT · Armored shockwave slam', ar: 'العملاق المدرّع · درع ثقيل وصدمة أرضية', color: '#fb923c' },
+        26: { en: 'VOID PHANTOM · Triple barrage & summons', ar: 'شبح الفراغ · 3 طلقات ويستدعي عدائين', color: '#f472b6' },
+      };
+      const info = introMap[this.stageIndex];
+      this.waveWarning = true;
+      sound.waveHorn(true);
+      this.showBanner(
+        t(this.save.lang, 'NEW THREAT!', 'تهديد جديد!'),
+        t(this.save.lang, info.en, info.ar),
+        info.color
       );
     } else if (waveCfg.hordeBurst) {
       this.waveWarning = true;
@@ -1082,6 +1119,38 @@ export class GameEngine {
         cash = 26;
         score = 75;
         break;
+      case 'stalker':
+        hp = 96;
+        speed = 196 + Math.random() * 22;
+        radius = 17;
+        damage = 20;
+        cash = 30;
+        score = 95;
+        break;
+      case 'medic':
+        hp = 155;
+        speed = 112;
+        radius = 20;
+        damage = 14;
+        cash = 38;
+        score = 115;
+        break;
+      case 'juggernaut':
+        hp = 420;
+        speed = 82;
+        radius = 31;
+        damage = 34;
+        cash = 52;
+        score = 160;
+        break;
+      case 'phantom':
+        hp = 215;
+        speed = 108;
+        radius = 22;
+        damage = 22;
+        cash = 60;
+        score = 190;
+        break;
       case 'boss':
         hp = 2200 + this.stageIndex * 340;
         speed = 122;
@@ -1112,7 +1181,20 @@ export class GameEngine {
       animPhase: Math.random() * Math.PI * 2,
       hitFlash: 0,
       attackCd: 0.4,
-      specialCd: type === 'boss' ? 3.5 : type === 'runner' ? 2.5 : 1.8,
+      specialCd:
+        type === 'boss'
+          ? 3.5
+          : type === 'medic'
+            ? 3.2
+            : type === 'phantom'
+              ? 2.2
+              : type === 'juggernaut'
+                ? 3.8
+                : type === 'stalker'
+                  ? 1.4
+                  : type === 'runner'
+                    ? 2.5
+                    : 1.8,
       state: 'chase',
       stateTimer: 0,
       chargeDirX: 0,
@@ -1766,6 +1848,17 @@ export class GameEngine {
                 this.addFloatingText(z.x, z.y - z.radius - 14, t(this.save.lang, 'SHIELD', 'صدّ!'), '#7dd3fc', 0.85);
               }
             }
+          } else if (z.type === 'juggernaut' && !b.isCrit && b.weaponId !== 'plasma') {
+            // Heavy exo-armor reduces standard non-crit bullet damage by 35%
+            finalDmg = Math.max(3, Math.round(b.damage * 0.65));
+            finalKb *= 0.4;
+            if (Math.random() < 0.35) {
+              sound.shieldClang();
+              for (let s = 0; s < 3; s++) {
+                const sa = Math.atan2(-b.vy, -b.vx) + (Math.random() - 0.5) * 1.1;
+                this.spawnParticle(b.x, b.y, Math.cos(sa) * 150, Math.sin(sa) * 150, 2.6, '#fb923c', 0.16, 'spark');
+              }
+            }
           }
           this.damageZombie(z, finalDmg, (b.vx / len) * finalKb, (b.vy / len) * finalKb, b.isCrit && finalDmg === b.damage);
           if (b.pierce > 0) {
@@ -1923,14 +2016,38 @@ export class GameEngine {
   private damageZombie(z: Zombie, dmg: number, kbX: number, kbY: number, isCrit: boolean) {
     z.hp -= dmg;
     z.hitFlash = 1;
-    const kbMult = z.type === 'boss' ? 0.07 : z.type === 'brute' ? 0.26 : z.type === 'riot' ? 0.35 : 0.82;
+    const kbMult =
+      z.type === 'boss'
+        ? 0.07
+        : z.type === 'juggernaut'
+          ? 0.16
+          : z.type === 'brute'
+            ? 0.26
+            : z.type === 'riot'
+              ? 0.35
+              : z.type === 'phantom'
+                ? 0.55
+                : z.type === 'medic'
+                  ? 0.65
+                  : 0.82;
     z.vx += kbX * kbMult;
     z.vy += kbY * kbMult;
 
     sound.hitZombie(isCrit);
 
     // Blood/slime burst
-    const bloodColor = z.type === 'spitter' ? '#84cc16' : z.type === 'exploder' ? '#f97316' : '#dc2626';
+    const bloodColor =
+      z.type === 'spitter'
+        ? '#84cc16'
+        : z.type === 'medic'
+          ? '#10b981'
+          : z.type === 'phantom'
+            ? '#f472b6'
+            : z.type === 'stalker'
+              ? '#818cf8'
+              : z.type === 'exploder'
+                ? '#f97316'
+                : '#dc2626';
     for (let i = 0; i < (isCrit ? 8 : 5); i++) {
       const a = Math.atan2(kbY, kbX) + (Math.random() - 0.5) * 1.25;
       const spd = 70 + Math.random() * 145;
@@ -1988,9 +2105,21 @@ export class GameEngine {
     this.addDecal(
       z.x,
       z.y,
-      z.radius * (z.type === 'boss' ? 1.9 : 1.15),
-      z.type === 'spitter' ? '#4d7c0f' : z.type === 'exploder' ? '#9a3412' : z.type === 'leaper' ? '#581c87' : '#7f1d1d',
-      z.type === 'spitter' ? 'slime' : 'blood'
+      z.radius * (z.type === 'boss' ? 1.9 : z.type === 'juggernaut' ? 1.45 : 1.15),
+      z.type === 'spitter'
+        ? '#4d7c0f'
+        : z.type === 'medic'
+          ? '#047857'
+          : z.type === 'phantom'
+            ? '#831843'
+            : z.type === 'stalker'
+              ? '#312e81'
+              : z.type === 'exploder'
+                ? '#9a3412'
+                : z.type === 'leaper'
+                  ? '#581c87'
+                  : '#7f1d1d',
+      z.type === 'spitter' || z.type === 'medic' ? 'slime' : 'blood'
     );
 
     // Exploder explodes on death!
@@ -2006,21 +2135,24 @@ export class GameEngine {
       this.spawnPickup(z.x, z.y, pKinds[Math.floor(Math.random() * pKinds.length)], 1);
     }
 
-    // Coin drops
-    const coins = z.type === 'brute' ? 3 : z.type === 'boss' ? 0 : 1;
+    // Coin drops (tougher post-boss elites pay out richer coins)
+    const isHeavyElite = z.type === 'brute' || z.type === 'juggernaut' || z.type === 'phantom';
+    const isMidElite = z.type === 'stalker' || z.type === 'medic';
+    const coins = isHeavyElite ? 3 : isMidElite ? 2 : z.type === 'boss' ? 0 : 1;
     for (let i = 0; i < coins; i++) {
       this.spawnPickup(
         z.x,
         z.y,
-        z.type === 'brute' ? 'bigcoin' : 'coin',
+        isHeavyElite ? 'bigcoin' : 'coin',
         Math.max(1, Math.round((z.cashValue / coins) * (1 + (mult - 1) * 0.18)))
       );
     }
     if (z.type !== 'boss') {
       const roll = Math.random();
+      const powerupChance = isHeavyElite || isMidElite ? 0.115 : 0.068;
       if (roll < 0.034) {
         this.spawnPickup(z.x, z.y, Math.random() < 0.55 ? 'medkit' : 'shield', 25);
-      } else if (roll < 0.068) {
+      } else if (roll < powerupChance) {
         const pKinds: Array<'overdrive' | 'cryo' | 'doublecash'> = ['overdrive', 'cryo', 'doublecash'];
         this.spawnPickup(z.x, z.y, pKinds[Math.floor(Math.random() * pKinds.length)], 1);
       }
@@ -2140,6 +2272,138 @@ export class GameEngine {
             this.spawnParticle(z.x, z.y, -moveX * 50, -moveY * 50, 9, 'rgba(168,85,247,0.55)', 0.25, 'smoke');
           }
           if (z.stateTimer <= 0) z.state = 'chase';
+        }
+      } else if (z.type === 'stalker') {
+        if (z.state === 'chase') {
+          if (z.specialCd <= 0 && dist > 140) {
+            // Enter stealth cloak while closing in
+            z.state = 'windup';
+            z.stateTimer = 2.0;
+            z.specialCd = 4.6;
+          }
+        } else if (z.state === 'windup') {
+          // Cloaked stealth dash
+          moveSpeed *= 1.38;
+          z.stateTimer -= dt;
+          if (Math.random() < 0.25) {
+            this.spawnParticle(z.x, z.y, -dirX * 30, -dirY * 30, 5, 'rgba(129,140,248,0.45)', 0.25, 'smoke');
+          }
+          if (z.stateTimer <= 0 || dist < 95) {
+            z.state = 'sprint';
+            z.stateTimer = 0.55;
+            sound.leaperJump();
+          }
+        } else if (z.state === 'sprint') {
+          // Uncloaked ambush lunge!
+          moveSpeed *= 1.9;
+          z.stateTimer -= dt;
+          if (Math.random() < 0.55) {
+            this.spawnParticle(z.x, z.y, -dirX * 45, -dirY * 45, 4, '#a78bfa', 0.2, 'spark');
+          }
+          if (z.stateTimer <= 0) z.state = 'chase';
+        }
+      } else if (z.type === 'medic') {
+        if (dist < 260) {
+          moveSpeed *= dist < 170 ? -0.7 : 0.25;
+        }
+        if (z.specialCd <= 0) {
+          z.specialCd = 4.2;
+          this.shockwaves.push({ x: z.x, y: z.y, r: 16, maxR: 185, life: 0.45, maxLife: 0.45, color: '#10b981' });
+          sound.pickup('medkit');
+          for (const ally of this.zombies) {
+            if (ally.id === z.id || ally.type === 'boss') continue;
+            if (Math.hypot(ally.x - z.x, ally.y - z.y) <= 185 && ally.hp < ally.maxHp) {
+              const heal = Math.round(ally.maxHp * 0.18);
+              ally.hp = Math.min(ally.maxHp, ally.hp + heal);
+              if (this.texts.length < MAX_FLOATING_TEXTS) {
+                this.addFloatingText(ally.x, ally.y - ally.radius - 10, `+${heal}`, '#34d399', 0.8);
+              }
+            }
+          }
+        }
+      } else if (z.type === 'juggernaut') {
+        if (z.state === 'chase') {
+          if (z.specialCd <= 0 && dist < 145) {
+            z.state = 'slam';
+            z.stateTimer = 0.52;
+            z.specialCd = 4.2;
+          }
+        } else if (z.state === 'slam') {
+          moveSpeed = 0;
+          z.stateTimer -= dt;
+          if (z.stateTimer <= 0) {
+            sound.slam();
+            this.shakeMag = Math.max(this.shakeMag, 9);
+            this.shockwaves.push({ x: z.x, y: z.y, r: 18, maxR: 155, life: 0.36, maxLife: 0.36, color: '#fb923c' });
+            if (dist < 150) {
+              this.damagePlayer(Math.round(z.damage * 1.15), dirX * 290, dirY * 290);
+            }
+            z.state = 'chase';
+          }
+        }
+      } else if (z.type === 'phantom') {
+        if (dist < 380 && dist > 180) {
+          moveSpeed *= 0.25;
+        } else if (dist <= 180) {
+          moveX = -dirX;
+          moveY = -dirY;
+          moveSpeed *= 0.9;
+        }
+        if (z.specialCd <= 0 && dist < 490) {
+          z.specialCd = 2.9;
+          const baseA = Math.atan2(dy, dx);
+          // Triple-shot fan barrage
+          for (const offset of [-0.24, 0, 0.24]) {
+            const a = baseA + offset;
+            this.spawnBullet({
+              x: z.x + Math.cos(a) * 22,
+              y: z.y + Math.sin(a) * 22,
+              vx: Math.cos(a) * 410,
+              vy: Math.sin(a) * 410,
+              damage: z.damage,
+              knockback: 0,
+              radius: 7,
+              maxLife: 1.6,
+              color: '#ec4899',
+              tracerColor: '#f9a8d4',
+              fromEnemy: true,
+              explosiveRadius: 0,
+              isCrit: false,
+              pierce: 0,
+            });
+          }
+          // Occasionally summon a fast runner if arena isn't overcrowded
+          if (Math.random() < 0.28 && this.zombies.length < 34) {
+            const sa = Math.random() * Math.PI * 2;
+            const miniHp = Math.round(44 * STAGES[this.stageIndex - 1].hpScale);
+            this.zombies.push({
+              id: this.nextEntityId++,
+              type: 'runner',
+              x: Math.max(70, Math.min(WORLD_WIDTH - 70, z.x + Math.cos(sa) * 58)),
+              y: Math.max(70, Math.min(WORLD_HEIGHT - 70, z.y + Math.sin(sa) * 58)),
+              vx: 0,
+              vy: 0,
+              radius: 15,
+              hp: miniHp,
+              maxHp: miniHp,
+              speed: 195 * STAGES[this.stageIndex - 1].speedScale,
+              damage: 14,
+              angle: sa,
+              animPhase: 0,
+              hitFlash: 0,
+              attackCd: 0.45,
+              specialCd: 2.4,
+              state: 'chase',
+              stateTimer: 0,
+              chargeDirX: 0,
+              chargeDirY: 0,
+              beepTimer: 0,
+              cashValue: 10,
+              scoreValue: 25,
+              bossPhase: 1,
+            });
+            this.shockwaves.push({ x: z.x, y: z.y, r: 12, maxR: 85, life: 0.3, maxLife: 0.3, color: '#ec4899' });
+          }
         }
       } else if (z.type === 'boss') {
         z.bossPhase = z.hp < z.maxHp * 0.4 ? 3 : z.hp < z.maxHp * 0.72 ? 2 : 1;
@@ -2720,6 +2984,17 @@ export class GameEngine {
         ctx.beginPath();
         ctx.moveTo(z.x, z.y);
         ctx.lineTo(z.x + z.chargeDirX * 195, z.y + z.chargeDirY * 195);
+        ctx.stroke();
+        ctx.restore();
+      } else if (z.type === 'juggernaut' && z.state === 'slam') {
+        const prog = Math.max(0, Math.min(1, 1 - z.stateTimer / 0.52));
+        ctx.save();
+        ctx.fillStyle = `rgba(251, 146, 60, ${(0.12 + prog * 0.22).toFixed(3)})`;
+        ctx.strokeStyle = 'rgba(251, 146, 60, 0.9)';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.arc(z.x, z.y, 155 * prog, 0, Math.PI * 2);
+        ctx.fill();
         ctx.stroke();
         ctx.restore();
       }
@@ -3377,6 +3652,10 @@ export class GameEngine {
     ctx.strokeStyle = '#09090b';
     ctx.lineWidth = z.type === 'boss' ? 4 : 2.8;
 
+    if (z.type === 'stalker' && z.state === 'windup' && z.hitFlash <= 0.25) {
+      ctx.globalAlpha = 0.26;
+    }
+
     let bodyColor = '#4d7c4f';
     let headColor = '#65a35d';
     let eyeColor = '#fef08a';
@@ -3405,6 +3684,22 @@ export class GameEngine {
       bodyColor = '#1e3a5f';
       headColor = '#334155';
       eyeColor = '#f87171';
+    } else if (z.type === 'stalker') {
+      bodyColor = z.state === 'sprint' ? '#4338ca' : '#1e1b4b';
+      headColor = '#312e81';
+      eyeColor = '#c4b5fd';
+    } else if (z.type === 'medic') {
+      bodyColor = '#065f46';
+      headColor = '#e2e8f0';
+      eyeColor = '#34d399';
+    } else if (z.type === 'juggernaut') {
+      bodyColor = '#27272a';
+      headColor = '#44403c';
+      eyeColor = '#fb923c';
+    } else if (z.type === 'phantom') {
+      bodyColor = '#500724';
+      headColor = '#9d174d';
+      eyeColor = '#fbcfe8';
     } else if (z.type === 'boss') {
       bodyColor = z.bossPhase === 3 ? '#7f1d1d' : '#27272a';
       headColor = '#526052';
@@ -3423,8 +3718,9 @@ export class GameEngine {
 
     // Reaching arms
     ctx.fillStyle = headColor;
-    const armReach = z.type === 'boss' ? 40 : z.type === 'brute' ? 28 : z.type === 'leaper' ? 24 : 20;
-    const armW = z.type === 'boss' ? 14 : z.type === 'brute' ? 10 : z.type === 'leaper' ? 6 : 7;
+    const armReach =
+      z.type === 'boss' ? 40 : z.type === 'juggernaut' ? 32 : z.type === 'brute' ? 28 : z.type === 'leaper' || z.type === 'stalker' ? 24 : 20;
+    const armW = z.type === 'boss' ? 14 : z.type === 'juggernaut' ? 12 : z.type === 'brute' ? 10 : z.type === 'leaper' ? 6 : 7;
     ctx.fillRect(4, -z.radius * 0.85, armReach + sway * 0.4, armW);
     ctx.strokeRect(4, -z.radius * 0.85, armReach + sway * 0.4, armW);
     ctx.fillRect(4, z.radius * 0.85 - armW, armReach - sway * 0.4, armW);
@@ -3436,6 +3732,17 @@ export class GameEngine {
     if (z.type === 'exploder') {
       const bloat = 1 + Math.sin(this.time * 10) * 0.08;
       ctx.arc(0, 0, z.radius * bloat, 0, Math.PI * 2);
+    } else if (z.type === 'phantom') {
+      // Hovering void halo behind body
+      ctx.save();
+      ctx.strokeStyle = '#f472b6';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([7, 5]);
+      ctx.beginPath();
+      ctx.arc(0, 0, z.radius + 7, this.time * 3, this.time * 3 + Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+      ctx.arc(0, 0, z.radius * 0.88, 0, Math.PI * 2);
     } else {
       ctx.roundRect(-z.radius * 0.72, -z.radius * 0.88, z.radius * 1.44, z.radius * 1.76, z.radius * 0.45);
     }
@@ -3464,6 +3771,31 @@ export class GameEngine {
       ctx.lineTo(-4, 3);
       ctx.closePath();
       ctx.fill();
+    } else if (z.type === 'stalker') {
+      // Twin shadow blades
+      ctx.fillStyle = '#a78bfa';
+      ctx.fillRect(14, -z.radius * 0.85, 14, 3.5);
+      ctx.fillRect(14, z.radius * 0.85 - 3.5, 14, 3.5);
+    } else if (z.type === 'medic') {
+      // Pulsing emerald bio-tank + cross emblem
+      ctx.fillStyle = '#34d399';
+      const pulse = 8 + Math.sin(this.time * 9) * 1.8;
+      ctx.beginPath();
+      ctx.arc(-9, 0, pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(-11.5, -5.5, 5, 11);
+      ctx.fillRect(-14.5, -2.5, 11, 5);
+    } else if (z.type === 'juggernaut') {
+      // Heavy crimson-iron exo shoulder armor
+      ctx.fillStyle = '#b91c1c';
+      ctx.fillRect(-14, -z.radius - 3, 24, 10);
+      ctx.fillRect(-14, z.radius - 7, 24, 10);
+      ctx.strokeRect(-14, -z.radius - 3, 24, 10);
+      ctx.strokeRect(-14, z.radius - 7, 24, 10);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(6, -z.radius * 0.5, 6, z.radius);
     } else if (z.type === 'riot') {
       // Heavy front ballistic riot shield
       ctx.fillStyle = z.hitFlash > 0.25 ? '#e0f2fe' : '#475569';
@@ -3491,9 +3823,9 @@ export class GameEngine {
 
     // Head
     ctx.fillStyle = headColor;
-    const hr = z.type === 'boss' ? 20 : z.type === 'brute' ? 14 : 11;
+    const hr = z.type === 'boss' ? 20 : z.type === 'juggernaut' ? 16 : z.type === 'brute' ? 14 : 11;
     ctx.beginPath();
-    ctx.arc(z.type === 'runner' || z.type === 'leaper' ? 5 : 2, 0, hr, 0, Math.PI * 2);
+    ctx.arc(z.type === 'runner' || z.type === 'leaper' || z.type === 'stalker' ? 5 : 2, 0, hr, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
@@ -3506,11 +3838,22 @@ export class GameEngine {
 
     // Compact health bar above injured non-boss zombies
     if (z.type !== 'boss' && z.hp < z.maxHp) {
-      const bw = z.type === 'brute' ? 44 : 28;
+      const bw = z.type === 'juggernaut' ? 48 : z.type === 'brute' ? 44 : z.type === 'phantom' || z.type === 'medic' ? 34 : 28;
       const ratio = Math.max(0, z.hp / z.maxHp);
       ctx.fillStyle = 'rgba(0,0,0,0.68)';
       ctx.fillRect(z.x - bw / 2, z.y - z.radius - 13, bw, 5);
-      ctx.fillStyle = z.type === 'brute' ? '#f59e0b' : '#ef4444';
+      ctx.fillStyle =
+        z.type === 'juggernaut'
+          ? '#fb923c'
+          : z.type === 'medic'
+            ? '#34d399'
+            : z.type === 'phantom'
+              ? '#f472b6'
+              : z.type === 'stalker'
+                ? '#a78bfa'
+                : z.type === 'brute'
+                  ? '#f59e0b'
+                  : '#ef4444';
       ctx.fillRect(z.x - bw / 2 + 1, z.y - z.radius - 12, (bw - 2) * ratio, 3);
     }
   }

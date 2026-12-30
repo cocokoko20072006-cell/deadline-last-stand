@@ -285,8 +285,8 @@ export default function App() {
             <div className="mt-2 text-xs font-semibold tracking-widest text-zinc-300 uppercase sm:text-sm">
               {t(
                 lang,
-                '30 Stages · 8 Infected Classes · Power-Ups',
-                '30 مرحلة · 8 أنواع زومبي · قدرات ومكافآت'
+                '30 Stages · 12 Infected Classes · 6 Bosses',
+                '30 مرحلة · 12 نوع زومبي · 6 زعماء'
               )}
             </div>
 

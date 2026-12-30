@@ -379,6 +379,18 @@ function buildStages(): StageConfig[] {
       if (s >= 6) {
         counts.riot = Math.max(1, Math.round((s - 4.5) * 0.24 * (w === waveCount ? 1.3 : 0.85)));
       }
+      if (s >= 11) {
+        counts.stalker = Math.max(1, Math.round((s - 9.5) * 0.26 * (w >= 2 ? 1.25 : 0.8)));
+      }
+      if (s >= 16) {
+        counts.medic = Math.max(1, Math.round((s - 14.5) * 0.16 * (w === waveCount ? 1.2 : 0.75)));
+      }
+      if (s >= 21) {
+        counts.juggernaut = Math.max(1, Math.round((s - 19.5) * 0.18 * (w >= 2 ? 1.2 : 0.75)));
+      }
+      if (s >= 26) {
+        counts.phantom = Math.max(1, Math.round((s - 24.5) * 0.18 * (w === waveCount ? 1.25 : 0.8)));
+      }
       if (isBossStage && w === waveCount) {
         const [bn, bnAr] = BOSS_NAMES[s] || ['TITAN', 'العملاق'];
         counts.boss = 1;
