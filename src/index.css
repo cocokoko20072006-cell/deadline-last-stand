@@ -1,12 +1,22 @@
 @import "tailwindcss";
 
 @layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
   html,
   body,
   #root {
+    position: fixed;
+    inset: 0;
     width: 100vw;
     height: 100vh;
     height: 100dvh;
+    max-width: 100vw;
+    max-height: 100dvh;
     margin: 0;
     padding: 0;
     overflow: hidden;
@@ -95,3 +105,47 @@
   padding-left: max(0.75rem, env(safe-area-inset-left));
 }
 
+.menu-screen-safe {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+  padding-right: max(1rem, env(safe-area-inset-right));
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  padding-left: max(1rem, env(safe-area-inset-left));
+}
+
+.menu-title-wrap {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  padding-left: max(0.5rem, env(safe-area-inset-left));
+  padding-right: max(0.5rem, env(safe-area-inset-right));
+}
+
+.menu-title {
+  box-sizing: border-box;
+  max-width: 100%;
+  font-size: clamp(1.5rem, 6vw, 3.5rem);
+  line-height: 1.05;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.menu-actions {
+  margin-top: 1.5rem;
+}
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .menu-actions {
+    margin-top: 0.75rem;
+  }
+}
+
+/* Hide keyboard-only controls hint on touch screens */
+@media (hover: none) and (pointer: coarse), (pointer: coarse) {
+  .keyboard-hint {
+    display: none !important;
+  }
+}

@@ -25,6 +25,12 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+          // Ensure dotfiles under public/.well-known (e.g. assetlinks.json) are always included in dist/.well-known
+          const publicWellKnown = path.resolve(__dirname, 'public/.well-known');
+          const distWellKnown = path.resolve(distDir, '.well-known');
+          if (fs.existsSync(distDir) && fs.existsSync(publicWellKnown)) {
+            fs.cpSync(publicWellKnown, distWellKnown, {recursive: true, force: true});
+          }
         },
       },
     ],

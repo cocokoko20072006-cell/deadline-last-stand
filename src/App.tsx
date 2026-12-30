@@ -108,6 +108,9 @@ export default function App() {
   const [adState, setAdState] = useState<ActiveAdState>(() => adController.getState());
   const [shopAdCooldown, setShopAdCooldown] = useState(0);
   const [shopAdUses, setShopAdUses] = useState<Record<number, number>>({});
+  const [controlResetKey, setControlResetKey] = useState(0);
+
+  const resetTouchControls = () => setControlResetKey((k) => k + 1);
 
   useEffect(() => {
     const checkOrient = () => {
@@ -172,6 +175,7 @@ export default function App() {
   const startCurrentStage = () => {
     setShowShop(false);
     setShowStages(false);
+    resetTouchControls();
     engineRef.current?.startStage(save.currentStage || save.unlockedStage || 1);
   };
 
@@ -199,6 +203,7 @@ export default function App() {
     if (!hud.canRevive) return;
     adController.showRewardedAd(
       () => {
+        resetTouchControls();
         engineRef.current?.revivePlayer();
       },
       undefined,
@@ -208,7 +213,7 @@ export default function App() {
 
   return (
     <div
-      className={`relative h-[100dvh] w-screen overflow-hidden bg-[#0d0e12] text-[#f4f1ea] ${
+      className={`fixed inset-0 h-[100dvh] w-screen max-w-none overflow-hidden bg-[#0d0e12] text-[#f4f1ea] ${
         isRtl ? 'font-arabic' : ''
       }`}
     >
@@ -231,7 +236,7 @@ export default function App() {
       {/* ================= MAIN MENU ================= */}
       {hud.mode === 'MENU' && !showShop && !showStages && (
         <div
-          className="fixed inset-0 z-20 flex flex-col justify-between safe-screen-pad"
+          className="fixed inset-0 z-20 flex flex-col justify-between menu-screen-safe"
           dir={isRtl ? 'rtl' : 'ltr'}
         >
           {/* Top utility bar */}
@@ -272,10 +277,10 @@ export default function App() {
           </div>
 
           {/* Center Title & Actions */}
-          <div className="mx-auto flex w-full max-w-2xl flex-col items-center text-center">
-            <h1 className="font-display text-5xl font-extrabold leading-none tracking-tight text-white drop-shadow-[0_6px_0_#09090b] sm:text-7xl">
+          <div className="menu-title-wrap mx-auto flex w-full max-w-2xl flex-col items-center text-center">
+            <h1 className="menu-title font-display font-extrabold tracking-tight text-white drop-shadow-[0_6px_0_#09090b]">
               DEADLINE<span className="text-amber-400">:</span>
-              <span className="block text-red-500 sm:inline sm:ml-3">LAST STAND</span>
+              <span className="block text-red-500 sm:inline sm:ml-2">LAST STAND</span>
             </h1>
             <div className="mt-2 text-xs font-semibold tracking-widest text-zinc-300 uppercase sm:text-sm">
               {t(
@@ -285,7 +290,7 @@ export default function App() {
               )}
             </div>
 
-            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <div className="menu-actions flex flex-wrap items-center justify-center gap-3">
               <button
                 onClick={startCurrentStage}
                 className="comic-btn flex h-14 min-w-[190px] items-center justify-center gap-2 rounded-md bg-amber-500 px-8 font-display text-2xl font-extrabold tracking-wider text-zinc-950 hover:bg-amber-400"
@@ -316,8 +321,8 @@ export default function App() {
             </div>
           </div>
 
-          {/* Quiet bottom controls hint */}
-          <div className="text-center text-[11px] font-medium text-zinc-400">
+          {/* Quiet bottom controls hint (hidden on touch devices via CSS) */}
+          <div className="keyboard-hint text-center text-[11px] font-medium text-zinc-400">
             {t(lang, UI_TEXT.controlsHint.en, UI_TEXT.controlsHint.ar)}
           </div>
         </div>
@@ -526,6 +531,7 @@ export default function App() {
           {/* Left-half Floating Dynamic Movement Zone */}
           <FloatingMoveZone
             enabled={showSticks}
+            resetKey={controlResetKey}
             moveLabel={lang === 'ar' ? 'حركة' : 'MOVE'}
             onInteract={() => {
               sound.unlock();
@@ -686,6 +692,7 @@ export default function App() {
                 <div className="mb-3 sm:mb-4 mr-1">
                   <FixedFireStick
                     label={lang === 'ar' ? 'إطلاق' : 'FIRE'}
+                    resetKey={controlResetKey}
                     onInteract={() => {
                       sound.unlock();
                       engineRef.current?.markTouchActive();
@@ -729,13 +736,19 @@ export default function App() {
               <span>{t(lang, UI_TEXT.stages.en, UI_TEXT.stages.ar)}</span>
             </button>
             <button
-              onClick={() => engineRef.current?.startStage(hud.stage)}
+              onClick={() => {
+                resetTouchControls();
+                engineRef.current?.startStage(hud.stage);
+              }}
               className="comic-btn h-10 w-full rounded bg-zinc-800 font-display text-base font-bold text-white hover:bg-zinc-700"
             >
               {t(lang, UI_TEXT.retry.en, UI_TEXT.retry.ar)}
             </button>
             <button
-              onClick={() => engineRef.current?.goToMenu()}
+              onClick={() => {
+                resetTouchControls();
+                engineRef.current?.goToMenu();
+              }}
               className="comic-btn h-10 w-full rounded bg-zinc-900 font-display text-base font-bold text-zinc-300 hover:bg-zinc-800"
             >
               {t(lang, UI_TEXT.menu.en, UI_TEXT.menu.ar)}
@@ -828,14 +841,20 @@ export default function App() {
 
               {hud.mode === 'STAGE_CLEAR' ? (
                 <button
-                  onClick={() => engineRef.current?.startStage(nextStageNum)}
+                  onClick={() => {
+                    resetTouchControls();
+                    engineRef.current?.startStage(nextStageNum);
+                  }}
                   className="comic-btn col-span-2 h-11 flex-1 rounded bg-amber-500 font-display text-lg font-extrabold text-zinc-950 hover:bg-amber-400 whitespace-nowrap px-3"
                 >
                   {t(lang, UI_TEXT.nextStage.en, UI_TEXT.nextStage.ar)} {nextStageNum}
                 </button>
               ) : (
                 <button
-                  onClick={() => engineRef.current?.startStage(hud.stage)}
+                  onClick={() => {
+                    resetTouchControls();
+                    engineRef.current?.startStage(hud.stage);
+                  }}
                   className="comic-btn col-span-2 h-11 flex-1 rounded bg-amber-500 font-display text-lg font-extrabold text-zinc-950 hover:bg-amber-400"
                 >
                   {t(lang, UI_TEXT.retry.en, UI_TEXT.retry.ar)}
@@ -844,7 +863,10 @@ export default function App() {
             </div>
 
             <button
-              onClick={() => engineRef.current?.goToMenu()}
+              onClick={() => {
+                resetTouchControls();
+                engineRef.current?.goToMenu();
+              }}
               className="mt-2.5 text-xs font-bold tracking-wider text-zinc-400 hover:text-white"
             >
               {t(lang, UI_TEXT.menu.en, UI_TEXT.menu.ar)}

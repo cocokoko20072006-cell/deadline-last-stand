@@ -45,7 +45,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     recoil: 2.8,
     shellType: 'brass',
     maxLevel: 5,
-    upgradeBaseCost: 140,
+    upgradeBaseCost: 190,
   },
   shotgun: {
     id: 'shotgun',
@@ -53,7 +53,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     nameAr: 'شوتجن تكتيكي',
     role: 'Crowd knockback',
     roleAr: 'دفع وحشود قريبة',
-    price: 420,
+    price: 580,
     baseDamage: 21,
     fireRate: 1.45,
     reloadTime: 1.65,
@@ -69,7 +69,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     recoil: 8.5,
     shellType: 'red',
     maxLevel: 5,
-    upgradeBaseCost: 220,
+    upgradeBaseCost: 310,
   },
   smg: {
     id: 'smg',
@@ -77,7 +77,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     nameAr: 'رشاش MP5',
     role: 'Runner shredder',
     roleAr: 'مبيد العدائين السريع',
-    price: 900,
+    price: 1250,
     baseDamage: 18,
     fireRate: 9.6,
     reloadTime: 1.35,
@@ -93,7 +93,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     recoil: 2.2,
     shellType: 'brass',
     maxLevel: 5,
-    upgradeBaseCost: 280,
+    upgradeBaseCost: 390,
   },
   ak47: {
     id: 'ak47',
@@ -101,7 +101,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     nameAr: 'بندقية AK-47',
     role: 'High-impact mid',
     roleAr: 'ضرر عالٍ ومدى متوسط',
-    price: 1950,
+    price: 2750,
     baseDamage: 40,
     fireRate: 6.2,
     reloadTime: 1.55,
@@ -117,7 +117,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     recoil: 4.5,
     shellType: 'brass',
     maxLevel: 5,
-    upgradeBaseCost: 390,
+    upgradeBaseCost: 540,
   },
   plasma: {
     id: 'plasma',
@@ -125,7 +125,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     nameAr: 'ميني غان بلازما',
     role: 'Extreme laser DPS',
     roleAr: 'نيران بلازما فائقة',
-    price: 4800,
+    price: 6800,
     baseDamage: 30,
     fireRate: 12.0,
     reloadTime: 2.2,
@@ -142,7 +142,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     recoil: 3.1,
     shellType: 'plasma',
     maxLevel: 5,
-    upgradeBaseCost: 560,
+    upgradeBaseCost: 780,
   },
   rpg: {
     id: 'rpg',
@@ -150,7 +150,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     nameAr: 'قاذف صواريخ RPG',
     role: 'Explosive AoE',
     roleAr: 'انفجار واسع للحشود',
-    price: 7800,
+    price: 11200,
     baseDamage: 185,
     fireRate: 0.9,
     reloadTime: 2.1,
@@ -167,7 +167,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     recoil: 11.5,
     shellType: 'rocket',
     maxLevel: 5,
-    upgradeBaseCost: 720,
+    upgradeBaseCost: 1000,
   },
 };
 
@@ -192,8 +192,8 @@ export const UPGRADES: UpgradeConfig[] = [
     desc: '+25 Max HP per level',
     descAr: '+25 صحة قصوى لكل مستوى',
     maxLevel: 6,
-    baseCost: 180,
-    costStep: 190,
+    baseCost: 250,
+    costStep: 260,
   },
   {
     id: 'shield',
@@ -202,8 +202,8 @@ export const UPGRADES: UpgradeConfig[] = [
     desc: '+20 regenerating armor',
     descAr: '+20 درع متجدد',
     maxLevel: 5,
-    baseCost: 240,
-    costStep: 230,
+    baseCost: 330,
+    costStep: 320,
   },
   {
     id: 'speed',
@@ -212,8 +212,8 @@ export const UPGRADES: UpgradeConfig[] = [
     desc: '+7% move speed',
     descAr: '+7% سرعة حركة',
     maxLevel: 5,
-    baseCost: 210,
-    costStep: 210,
+    baseCost: 290,
+    costStep: 290,
   },
   {
     id: 'magnet',
@@ -222,8 +222,8 @@ export const UPGRADES: UpgradeConfig[] = [
     desc: '+45px pickup radius',
     descAr: '+45 مدى جذب العملات',
     maxLevel: 5,
-    baseCost: 160,
-    costStep: 170,
+    baseCost: 220,
+    costStep: 230,
   },
   {
     id: 'grenadeCap',
@@ -232,21 +232,21 @@ export const UPGRADES: UpgradeConfig[] = [
     desc: '+1 max grenade slot',
     descAr: '+1 سعة قنابل إضافية',
     maxLevel: 4,
-    baseCost: 260,
-    costStep: 260,
+    baseCost: 360,
+    costStep: 360,
   },
 ];
 
-export const GRENADE_REFILL_COST = 120;
-export const MEDKIT_COST = 180;
+export const GRENADE_REFILL_COST = 170;
+export const MEDKIT_COST = 250;
 export const MAX_MEDKITS = 5;
-export const TURRET_COST = 240;
+export const TURRET_COST = 340;
 export const MAX_TURRETS = 4;
 export const MAX_DRONE_LEVEL = 5;
 
 export function getDroneCost(currentLevel: number): number {
-  if (currentLevel <= 0) return 650;
-  return Math.round(480 * Math.pow(1.75, currentLevel - 1));
+  if (currentLevel <= 0) return 920;
+  return Math.round(680 * Math.pow(1.75, currentLevel - 1));
 }
 
 export function getDroneStats(level: number): {

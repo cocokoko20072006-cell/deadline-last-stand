@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Crosshair } from 'lucide-react';
 
 interface StickVisual {
@@ -11,6 +11,7 @@ interface StickVisual {
 
 interface FloatingMoveZoneProps {
   enabled: boolean;
+  resetKey?: number;
   onMoveChange: (active: boolean, dx: number, dy: number) => void;
   onInteract: () => void;
   moveLabel: string;
@@ -21,12 +22,15 @@ const MOVE_DEAD_ZONE = 0.04;
 
 export function FloatingMoveZone({
   enabled,
+  resetKey = 0,
   onMoveChange,
   onInteract,
   moveLabel,
 }: FloatingMoveZoneProps) {
   const moveIdRef = useRef<number | null>(null);
   const moveOriginRef = useRef({ x: 0, y: 0 });
+  const onMoveChangeRef = useRef(onMoveChange);
+  onMoveChangeRef.current = onMoveChange;
 
   const [moveVis, setMoveVis] = useState<StickVisual>({
     active: false,
@@ -35,6 +39,16 @@ export function FloatingMoveZone({
     knobX: 0,
     knobY: 0,
   });
+
+  useEffect(() => {
+    moveIdRef.current = null;
+    setMoveVis({ active: false, originX: 0, originY: 0, knobX: 0, knobY: 0 });
+    onMoveChangeRef.current(false, 0, 0);
+    return () => {
+      moveIdRef.current = null;
+      onMoveChangeRef.current(false, 0, 0);
+    };
+  }, [enabled, resetKey]);
 
   if (!enabled) return null;
 
@@ -160,6 +174,7 @@ export function FloatingMoveZone({
 
 interface FixedFireStickProps {
   label: string;
+  resetKey?: number;
   onAimChange: (active: boolean, dx: number, dy: number) => void;
   onInteract: () => void;
 }
@@ -168,12 +183,25 @@ const FIRE_MAX_DIST = 42;
 
 export function FixedFireStick({
   label,
+  resetKey = 0,
   onAimChange,
   onInteract,
 }: FixedFireStickProps) {
   const baseRef = useRef<HTMLDivElement>(null);
   const pointerIdRef = useRef<number | null>(null);
+  const onAimChangeRef = useRef(onAimChange);
+  onAimChangeRef.current = onAimChange;
   const [knob, setKnob] = useState({ x: 0, y: 0, active: false });
+
+  useEffect(() => {
+    pointerIdRef.current = null;
+    setKnob({ x: 0, y: 0, active: false });
+    onAimChangeRef.current(false, 0, 0);
+    return () => {
+      pointerIdRef.current = null;
+      onAimChangeRef.current(false, 0, 0);
+    };
+  }, [resetKey]);
 
   const updateFromClient = (clientX: number, clientY: number) => {
     const el = baseRef.current;

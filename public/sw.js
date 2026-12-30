@@ -35,8 +35,9 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
-  // Skip non-http schemes and third-party ad networks
+  // Skip non-http schemes, Digital Asset Links verification files, and third-party ad networks
   if (!url.protocol.startsWith('http')) return;
+  if (url.pathname.startsWith('/.well-known/')) return;
   if (
     url.hostname.includes('googlesyndication') ||
     url.hostname.includes('doubleclick') ||

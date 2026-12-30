@@ -1,3 +1,5 @@
+import { ADMOB_CONFIG, AdMobConfig, isAdMobConfigured, resolveRewardedAdUnitId } from './adConfig';
+
 export type AdType = 'rewarded' | 'interstitial';
 
 export interface ActiveAdState {
@@ -16,14 +18,16 @@ interface NativeCapacitorAdMob {
 }
 
 interface AndroidAdBridge {
-  showRewardedAd?: (placement?: string) => void;
-  showInterstitialAd?: () => void;
+  showRewardedAd?: (placement?: string, adUnitId?: string) => void;
+  showInterstitialAd?: (adUnitId?: string) => void;
 }
 
 export interface AdManagerAPI {
   showRewardedAd: (onRewardEarned: () => void, onClosed?: () => void, placement?: string) => void;
   showInterstitialAd: (onClosed?: () => void) => void;
   isShowingAd: () => boolean;
+  getConfig: () => AdMobConfig;
+  isConfigured: () => boolean;
 }
 
 declare global {
@@ -60,6 +64,14 @@ class AdController implements AdManagerAPI {
 
   public isShowingAd(): boolean {
     return this.showing;
+  }
+
+  public getConfig(): AdMobConfig {
+    return ADMOB_CONFIG;
+  }
+
+  public isConfigured(): boolean {
+    return isAdMobConfigured();
   }
 
   public getState(): ActiveAdState {
@@ -139,12 +151,15 @@ class AdController implements AdManagerAPI {
     this.pauseHandler?.(true);
 
     // 1. Capacitor AdMob plugin bridge
+    const rewardedUnitId = resolveRewardedAdUnitId(placement);
     const capAdMob = window.Capacitor?.Plugins?.AdMob;
     if (capAdMob && typeof capAdMob.showRewardVideoAd === 'function') {
       const run = async () => {
         try {
           if (typeof capAdMob.prepareRewardVideoAd === 'function') {
-            await capAdMob.prepareRewardVideoAd({});
+            const opts: Record<string, unknown> = { isTesting: ADMOB_CONFIG.isTesting };
+            if (rewardedUnitId) opts.adId = rewardedUnitId;
+            await capAdMob.prepareRewardVideoAd(opts);
           }
           await capAdMob.showRewardVideoAd!();
           this.finish(true);
@@ -168,7 +183,7 @@ class AdController implements AdManagerAPI {
         this.finish(earned);
       };
       try {
-        window.AndroidAdBridge.showRewardedAd(placement || 'rewarded');
+        window.AndroidAdBridge.showRewardedAd(placement || 'rewarded', rewardedUnitId);
       } catch {
         window.__onNativeAdReward = undefined;
         window.__onNativeAdClosed = undefined;
@@ -189,12 +204,15 @@ class AdController implements AdManagerAPI {
     this.pauseHandler?.(true);
 
     // 1. Capacitor AdMob plugin bridge
+    const interstitialUnitId = ADMOB_CONFIG.adUnits.interstitial;
     const capAdMob = window.Capacitor?.Plugins?.AdMob;
     if (capAdMob && typeof capAdMob.showInterstitial === 'function') {
       const run = async () => {
         try {
           if (typeof capAdMob.prepareInterstitial === 'function') {
-            await capAdMob.prepareInterstitial({});
+            const opts: Record<string, unknown> = { isTesting: ADMOB_CONFIG.isTesting };
+            if (interstitialUnitId) opts.adId = interstitialUnitId;
+            await capAdMob.prepareInterstitial(opts);
           }
           await capAdMob.showInterstitial!();
         } finally {
@@ -212,7 +230,7 @@ class AdController implements AdManagerAPI {
         this.finish(false);
       };
       try {
-        window.AndroidAdBridge.showInterstitialAd();
+        window.AndroidAdBridge.showInterstitialAd(interstitialUnitId);
       } catch {
         window.__onNativeAdClosed = undefined;
         this.startMockOverlay('interstitial', 'stage_clear');

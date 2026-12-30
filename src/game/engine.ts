@@ -270,6 +270,9 @@ export class GameEngine {
 
   private bindEvents() {
     window.addEventListener('resize', this.handleResize);
+    window.addEventListener('orientationchange', this.handleOrientationChange);
+    window.addEventListener('blur', this.handleBlur);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('touchstart', this.handleUnlockAudio, { passive: true });
@@ -277,12 +280,16 @@ export class GameEngine {
     this.canvas.addEventListener('pointermove', this.handlePointerMove);
     this.canvas.addEventListener('pointerdown', this.handlePointerDown);
     window.addEventListener('pointerup', this.handlePointerUp);
+    window.addEventListener('pointercancel', this.handlePointerUp);
     this.canvas.addEventListener('contextmenu', this.preventDefault);
   }
 
   public destroy() {
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('orientationchange', this.handleOrientationChange);
+    window.removeEventListener('blur', this.handleBlur);
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('touchstart', this.handleUnlockAudio);
@@ -290,6 +297,7 @@ export class GameEngine {
     this.canvas.removeEventListener('pointermove', this.handlePointerMove);
     this.canvas.removeEventListener('pointerdown', this.handlePointerDown);
     window.removeEventListener('pointerup', this.handlePointerUp);
+    window.removeEventListener('pointercancel', this.handlePointerUp);
     this.canvas.removeEventListener('contextmenu', this.preventDefault);
   }
 
@@ -301,30 +309,66 @@ export class GameEngine {
 
   private handleResize = () => this.resize();
 
+  private handleOrientationChange = () => {
+    this.resize();
+    window.setTimeout(() => this.resize(), 120);
+  };
+
+  private handleBlur = () => {
+    this.resetInputState();
+  };
+
+  private handleVisibilityChange = () => {
+    if (document.hidden) {
+      this.resetInputState();
+    }
+  };
+
+  public resetInputState() {
+    this.keys.clear();
+    this.mouseDown = false;
+    this.moveStick.active = false;
+    this.moveStick.dx = 0;
+    this.moveStick.dy = 0;
+    this.aimStick.active = false;
+    this.aimStick.dx = 0;
+    this.aimStick.dy = 0;
+    this.assistedTarget = null;
+    this.player.vx = 0;
+    this.player.vy = 0;
+    this.player.dashTimer = 0;
+    this.player.fireCd = 0;
+    this.player.recoilOffset = 0;
+    this.player.muzzleFlash = 0;
+  }
+
   public resize() {
     const parent = this.canvas.parentElement;
-    const w = parent ? parent.clientWidth : window.innerWidth;
-    const h = parent ? parent.clientHeight : window.innerHeight;
+    const w = parent ? parent.clientWidth || window.innerWidth : window.innerWidth;
+    const h = parent ? parent.clientHeight || window.innerHeight : window.innerHeight;
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.viewW = Math.max(320, w);
-    this.viewH = Math.max(240, h);
+    this.viewW = Math.max(320, Math.ceil(w));
+    this.viewH = Math.max(240, Math.ceil(h));
     this.canvas.width = Math.floor(this.viewW * this.dpr);
     this.canvas.height = Math.floor(this.viewH * this.dpr);
-    // Responsive zoom so mobile landscape sees enough arena tactically
+    this.canvas.style.width = '100%';
+    this.canvas.style.height = '100%';
+    // Responsive zoom with cover-floor so arena fills 100% of any landscape aspect ratio with zero black bars
     const baseZoom = Math.min(this.viewW / 1080, this.viewH / 620);
-    this.zoom = Math.max(0.68, Math.min(1.18, baseZoom));
+    const minCoverZoom = Math.max(this.viewW / WORLD_WIDTH, this.viewH / WORLD_HEIGHT);
+    this.zoom = Math.max(minCoverZoom, Math.min(1.18, Math.max(0.68, baseZoom)));
   }
 
   private handleKeyDown = (e: KeyboardEvent) => {
     sound.unlock();
     const k = e.key.toLowerCase();
-    this.keys.add(k);
 
     if (k === 'escape' || k === 'p') {
       if (this.mode === 'PLAYING') this.setPaused(true);
       else if (this.mode === 'PAUSED') this.setPaused(false);
     }
     if (this.mode !== 'PLAYING') return;
+    this.keys.add(k);
 
     if (k === 'r') this.triggerReload();
     if (k === ' ' || k === 'shift') {
@@ -399,9 +443,9 @@ export class GameEngine {
   public setPaused(paused: boolean) {
     if (paused && this.mode === 'PLAYING') {
       this.mode = 'PAUSED';
-      this.mouseDown = false;
-      this.moveStick.active = false;
-      this.aimStick.active = false;
+      this.resetInputState();
+      this.shakeMag = 0;
+      this.hitStop = 0;
       this.emitHud();
     } else if (!paused && this.mode === 'PAUSED') {
       this.mode = 'PLAYING';
@@ -414,9 +458,9 @@ export class GameEngine {
     this.adPaused = paused;
     if (paused) {
       sound.muted = true;
-      this.mouseDown = false;
-      this.moveStick.active = false;
-      this.aimStick.active = false;
+      this.resetInputState();
+      this.shakeMag = 0;
+      this.hitStop = 0;
     } else {
       sound.muted = this.save.muted;
       this.lastTime = performance.now();
@@ -470,6 +514,7 @@ export class GameEngine {
       }
     }
 
+    this.resetInputState();
     this.mode = 'PLAYING';
     this.lastTime = performance.now();
     this.showCallout(t(this.save.lang, 'REVIVED!', 'تم الإنعاش!'), '#38bdf8');
@@ -479,13 +524,16 @@ export class GameEngine {
 
   public goToMenu() {
     this.mode = 'MENU';
-    this.mouseDown = false;
+    this.resetInputState();
+    this.shakeMag = 0;
+    this.hitStop = 0;
     this.setupMenuScene();
     this.emitHud();
   }
 
   public startStage(stageNum: number) {
     sound.unlock();
+    this.resetInputState();
     const clamped = Math.max(1, Math.min(30, stageNum));
     const stageCfg = STAGES[clamped - 1];
     this.stageIndex = clamped;
@@ -1102,6 +1150,8 @@ export class GameEngine {
       } else {
         this.updatePlaying(dt);
       }
+    } else if (this.shakeMag !== 0) {
+      this.shakeMag = 0;
     }
 
     this.render();
@@ -1227,7 +1277,9 @@ export class GameEngine {
           this.commitSave();
           sound.stageClear();
           this.mode = this.stageIndex >= 30 ? 'VICTORY' : 'STAGE_CLEAR';
-          this.mouseDown = false;
+          this.resetInputState();
+          this.shakeMag = 0;
+          this.hitStop = 0;
           this.emitHud();
           this.onStageClear?.(this.stageIndex);
         }
@@ -1348,10 +1400,11 @@ export class GameEngine {
           }
         }
         if (bestTarget) {
-          p.angle = Math.atan2(bestTarget.y - p.y, bestTarget.x - p.x);
+          const targetAngle = Math.atan2(bestTarget.y - p.y, bestTarget.x - p.x);
+          p.angle = this.smoothAngleToward(p.angle, targetAngle, dt, 18);
           this.assistedTarget = bestTarget;
         } else {
-          p.angle = baseAngle;
+          p.angle = this.smoothAngleToward(p.angle, baseAngle, dt, 24);
         }
       } else if (this.zombies.length > 0) {
         // Tap & hold right stick without dragging: auto-lock onto nearest zombie within weapon range
@@ -1364,7 +1417,8 @@ export class GameEngine {
           }
         }
         if (bestTarget) {
-          p.angle = Math.atan2(bestTarget.y - p.y, bestTarget.x - p.x);
+          const targetAngle = Math.atan2(bestTarget.y - p.y, bestTarget.x - p.x);
+          p.angle = this.smoothAngleToward(p.angle, targetAngle, dt, 18);
           this.assistedTarget = bestTarget;
         }
       }
@@ -1388,10 +1442,11 @@ export class GameEngine {
         }
       }
       if (bestTarget) {
-        p.angle = Math.atan2(bestTarget.y - p.y, bestTarget.x - p.x);
+        const targetAngle = Math.atan2(bestTarget.y - p.y, bestTarget.x - p.x);
+        p.angle = this.smoothAngleToward(p.angle, targetAngle, dt, 24);
         this.assistedTarget = bestTarget;
       } else {
-        p.angle = rawAngle;
+        p.angle = this.smoothAngleToward(p.angle, rawAngle, dt, 28);
       }
     } else if (this.zombies.length > 0 && moving) {
       // Face nearest nearby zombie while moving if not aiming
@@ -1404,9 +1459,10 @@ export class GameEngine {
           nearest = z;
         }
       }
-      p.angle = nearest
+      const faceAngle = nearest
         ? Math.atan2(nearest.y - p.y, nearest.x - p.x)
         : Math.atan2(p.vy, p.vx);
+      p.angle = this.smoothAngleToward(p.angle, faceAngle, dt, 14);
       this.assistedTarget = nearest;
     }
 
@@ -1447,7 +1503,32 @@ export class GameEngine {
     return closest;
   }
 
+  private smoothAngleToward(current: number, target: number, dt: number, speed: number): number {
+    let diff = target - current;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    const t = 1 - Math.exp(-speed * dt);
+    return current + diff * t;
+  }
+
+  private getWeaponBarrelTip(wid: WeaponId): { x: number; y: number; localX: number } {
+    const p = this.player;
+    // Matches the rendered weapon silhouette offset (rx, +7) in player-local space
+    const localX =
+      wid === 'rpg' ? 34 : wid === 'shotgun' || wid === 'ak47' ? 32 : wid === 'plasma' ? 28 : 23;
+    const localY = 7;
+    const cos = Math.cos(p.angle);
+    const sin = Math.sin(p.angle);
+    const effectiveX = localX - p.recoilOffset * 0.45;
+    return {
+      x: p.x + cos * effectiveX - sin * localY,
+      y: p.y + sin * effectiveX + cos * localY,
+      localX,
+    };
+  }
+
   private isFiring(): boolean {
+    if (this.mode !== 'PLAYING' || this.adPaused) return false;
     if (this.aimStick.active) {
       const aimMag = Math.hypot(this.aimStick.dx, this.aimStick.dy);
       const range = WEAPONS[this.save.equippedWeapon].range;
@@ -1455,17 +1536,18 @@ export class GameEngine {
       if (aimMag <= 0.18) {
         return this.assistedTarget !== null;
       }
-      // Manual drag: fire when aimed at a zombie/barrel/crate, or deliberate full-rim spray
+      // Manual drag: fire when aimed at a zombie/barrel/crate, or deliberate stick push
       return (
         this.assistedTarget !== null ||
         this.hasTargetInFiringLine(this.player.angle, range) !== null ||
-        aimMag > 0.9
+        aimMag > 0.78
       );
     }
     return this.mouseDown;
   }
 
   private fireWeapon() {
+    if (this.mode !== 'PLAYING' || this.adPaused || this.player.hp <= 0) return;
     const wid = this.save.equippedWeapon;
     const cfg = WEAPONS[wid];
     const stats = getWeaponStats(wid, this.save.weaponLevels[wid]);
@@ -1478,14 +1560,16 @@ export class GameEngine {
 
     this.weaponAmmo[wid] = ammo - 1;
     const rateMult = this.overdriveTimer > 0 ? 1.45 : 1;
-    this.player.fireCd = 1 / (stats.fireRate * rateMult);
-    this.player.recoilOffset = Math.min(10, cfg.recoil * 1.15);
+    const shotInterval = 1 / (stats.fireRate * rateMult);
+    // Consistent fire-rate cadence without carrying excessive negative debt
+    this.player.fireCd = Math.max(0, this.player.fireCd) + shotInterval;
+    this.player.recoilOffset = Math.min(8.5, cfg.recoil * 0.95);
     this.player.muzzleFlash = 1;
     this.player.muzzleAngle = this.player.angle;
 
-    const muzzleDist = wid === 'rpg' ? 32 : wid === 'shotgun' || wid === 'ak47' || wid === 'plasma' ? 28 : 22;
-    const mx = this.player.x + Math.cos(this.player.angle) * muzzleDist;
-    const my = this.player.y + Math.sin(this.player.angle) * muzzleDist;
+    const barrel = this.getWeaponBarrelTip(wid);
+    const mx = barrel.x;
+    const my = barrel.y;
 
     for (let i = 0; i < cfg.pellets; i++) {
       const spreadOffset = (Math.random() - 0.5) * cfg.spread;
@@ -1545,7 +1629,8 @@ export class GameEngine {
       }
     }
 
-    this.shakeMag = Math.max(this.shakeMag, cfg.recoil * 0.85);
+    // Punchy recoil without excessive camera shake during sustained fire
+    this.shakeMag = Math.max(this.shakeMag, Math.min(5.5, cfg.recoil * 0.42));
     sound.shoot(wid);
 
     if (this.weaponAmmo[wid] === 0) {
@@ -2212,7 +2297,9 @@ export class GameEngine {
       this.commitSave();
       sound.gameOver();
       this.mode = 'GAME_OVER';
-      this.mouseDown = false;
+      this.resetInputState();
+      this.shakeMag = 0;
+      this.hitStop = 0;
       this.emitHud();
     }
   }
@@ -2474,7 +2561,8 @@ export class GameEngine {
   private render() {
     const ctx = this.ctx;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.fillStyle = '#09090b';
+    ctx.fillStyle =
+      this.theme === 'hospital' ? '#14191b' : this.theme === 'deadcity' ? '#1a1112' : '#1b1a17';
     ctx.fillRect(0, 0, this.viewW, this.viewH);
 
     // Clamp camera within world softly
@@ -2483,8 +2571,9 @@ export class GameEngine {
     const cx = WORLD_WIDTH > halfW * 2 ? Math.max(halfW, Math.min(WORLD_WIDTH - halfW, this.camX)) : WORLD_WIDTH / 2;
     const cy = WORLD_HEIGHT > halfH * 2 ? Math.max(halfH, Math.min(WORLD_HEIGHT - halfH, this.camY)) : WORLD_HEIGHT / 2;
 
-    const shakeX = (Math.random() - 0.5) * this.shakeMag * 2;
-    const shakeY = (Math.random() - 0.5) * this.shakeMag * 2;
+    const allowShake = this.mode === 'PLAYING' && !this.adPaused && this.shakeMag > 0.05;
+    const shakeX = allowShake ? (Math.random() - 0.5) * this.shakeMag * 2 : 0;
+    const shakeY = allowShake ? (Math.random() - 0.5) * this.shakeMag * 2 : 0;
 
     ctx.save();
     ctx.translate(this.viewW / 2 + shakeX, this.viewH / 2 + shakeY);
@@ -2564,10 +2653,11 @@ export class GameEngine {
         : this.hasTargetInFiringLine(p.angle, weaponRange);
       const isLocked = lockedDist !== null;
       const laserLen = isLocked ? Math.min(340, lockedDist) : Math.min(340, weaponRange * 0.65);
-      const sx = p.x + Math.cos(p.angle) * 26;
-      const sy = p.y + Math.sin(p.angle) * 26;
-      const ex = p.x + Math.cos(p.angle) * laserLen;
-      const ey = p.y + Math.sin(p.angle) * laserLen;
+      const barrel = this.getWeaponBarrelTip(this.save.equippedWeapon);
+      const sx = barrel.x;
+      const sy = barrel.y;
+      const ex = sx + Math.cos(p.angle) * laserLen;
+      const ey = sy + Math.sin(p.angle) * laserLen;
 
       ctx.save();
       ctx.strokeStyle = isLocked ? 'rgba(251, 191, 36, 0.72)' : 'rgba(255, 255, 255, 0.26)';
@@ -3206,15 +3296,23 @@ export class GameEngine {
       ctx.fillRect(26, -6.5, 8, 13);
     }
 
-    // Muzzle flash star
-    if (p.muzzleFlash > 0.15) {
-      const mLen = wid === 'shotgun' || wid === 'rpg' ? 28 : 20;
-      const mx = wid === 'rpg' ? 36 : wid === 'pistol' ? 25 : 32;
+    // Muzzle flash star & subtle glow halo aligned to exact barrel tip
+    if (p.muzzleFlash > 0.12) {
+      const mLen = wid === 'shotgun' || wid === 'rpg' ? 28 : wid === 'ak47' ? 24 : 18;
+      const mx =
+        wid === 'rpg' ? 34 : wid === 'shotgun' || wid === 'ak47' ? 32 : wid === 'plasma' ? 28 : 23;
+      ctx.save();
+      ctx.globalAlpha = 0.35 * p.muzzleFlash;
+      ctx.fillStyle = wid === 'plasma' ? '#38bdf8' : '#f59e0b';
+      ctx.beginPath();
+      ctx.arc(mx + 4, 0, (wid === 'shotgun' || wid === 'rpg' ? 18 : 13) * p.muzzleFlash, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
       ctx.fillStyle = wid === 'plasma' ? '#7dd3fc' : '#fef08a';
       ctx.beginPath();
-      ctx.moveTo(mx, -7);
+      ctx.moveTo(mx, -6.5);
       ctx.lineTo(mx + mLen * p.muzzleFlash, 0);
-      ctx.lineTo(mx, 7);
+      ctx.lineTo(mx, 6.5);
       ctx.closePath();
       ctx.fill();
     }
