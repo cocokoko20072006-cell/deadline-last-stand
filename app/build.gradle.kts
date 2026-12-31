@@ -5,12 +5,12 @@ plugins {
 
 android {
     namespace = "com.deadline.laststand"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.deadline.laststand"
         minSdk = 24
-        targetSdk = 34
+        targetSdk = 36
         versionCode = 9
         versionName = "1.9"
     }
