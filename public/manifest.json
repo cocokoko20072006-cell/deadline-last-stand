@@ -5,7 +5,7 @@
   "description": "Top-down 2.5D zombie survival shooter with 30 escalating stages, 8 zombie classes, upgradeable arsenal, helper drone, and offline play.",
   "start_url": "/",
   "scope": "/",
-  "display": "standalone",
+  "display": "fullscreen",
   "orientation": "landscape",
   "theme_color": "#0d0e12",
   "background_color": "#0d0e12",
