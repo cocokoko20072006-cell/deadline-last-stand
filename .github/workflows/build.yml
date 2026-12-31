@@ -9,31 +9,110 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          distribution: temurin
-          java-version: '17'
+          python-version: '3.12'
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Decode Keystore
+      - name: Generate Android Launcher Icons (Safe Zone)
         run: |
-          mkdir -p "$GITHUB_WORKSPACE/app"
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | tr -d '\n\r ' | base64 -d > "$GITHUB_WORKSPACE/app/release.keystore"
-          ls -lh "$GITHUB_WORKSPACE/app/release.keystore"
+          python3 -m pip install --quiet pillow
+          python3 - <<'PY'
+          import os
+          from PIL import Image, ImageDraw
 
-      - name: Build Release AAB
+          BASE_RES = "app/src/main/res"
+          SIZES = {
+              "mipmap-mdpi": 48,
+              "mipmap-hdpi": 72,
+              "mipmap-xhdpi": 96,
+              "mipmap-xxhdpi": 144,
+              "mipmap-xxxhdpi": 192,
+          }
+          BG_COLOR = (13, 14, 18, 255)  # #0d0e12
+          MASTER_SIZE = 512
+          SAFE_RATIO = 0.72  # Safe margin so text/emblem is never clipped
+
+          source_path = None
+          for candidate in (
+              "assets/7A3B5981-8B2B-40F1-A786-72767D853293.png",
+              "assets/icon.png",
+              "public/pwa-512x512.png",
+          ):
+              if os.path.isfile(candidate):
+                  source_path = candidate
+                  break
+
+          master = Image.new("RGBA", (MASTER_SIZE, MASTER_SIZE), BG_COLOR)
+
+          if source_path:
+              print(f"Using logo source: {source_path}")
+              src = Image.open(source_path).convert("RGBA")
+              target = int(MASTER_SIZE * SAFE_RATIO)
+              src.thumbnail((target, target), Image.Resampling.LANCZOS)
+              offset_x = (MASTER_SIZE - src.width) // 2
+              offset_y = (MASTER_SIZE - src.height) // 2
+              master.alpha_composite(src, (offset_x, offset_y))
+          else:
+              print("No logo source found; generating safe fallback icon")
+              draw = ImageDraw.Draw(master)
+              pad = int(MASTER_SIZE * 0.14)
+              draw.rounded_rectangle(
+                  [pad, pad, MASTER_SIZE - pad, MASTER_SIZE - pad],
+                  radius=68,
+                  fill=(24, 24, 27, 255),
+                  outline=(245, 158, 11, 255),
+                  width=16,
+              )
+              cx = cy = MASTER_SIZE // 2
+              r = 95
+              draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(239, 68, 68, 255), width=18)
+              draw.line([cx - 125, cy, cx - 55, cy], fill=(245, 158, 11, 255), width=16)
+              draw.line([cx + 55, cy, cx + 125, cy], fill=(245, 158, 11, 255), width=16)
+              draw.line([cx, cy - 125, cx, cy - 55], fill=(245, 158, 11, 255), width=16)
+              draw.line([cx, cy + 55, cx, cy + 125], fill=(245, 158, 11, 255), width=16)
+              draw.ellipse([cx - 18, cy - 18, cx + 18, cy + 18], fill=(245, 158, 11, 255))
+
+          round_mask_master = Image.new("L", (MASTER_SIZE, MASTER_SIZE), 0)
+          ImageDraw.Draw(round_mask_master).ellipse(
+              [0, 0, MASTER_SIZE - 1, MASTER_SIZE - 1], fill=255
+          )
+          round_master = Image.new("RGBA", (MASTER_SIZE, MASTER_SIZE), (0, 0, 0, 0))
+          round_master.paste(master, (0, 0), round_mask_master)
+
+          for folder, size in SIZES.items():
+              out_dir = os.path.join(BASE_RES, folder)
+              os.makedirs(out_dir, exist_ok=True)
+              sq = master.resize((size, size), Image.Resampling.LANCZOS)
+              rd = round_master.resize((size, size), Image.Resampling.LANCZOS)
+              sq_path = os.path.join(out_dir, "ic_launcher.png")
+              rd_path = os.path.join(out_dir, "ic_launcher_round.png")
+              sq.save(sq_path, "PNG")
+              rd.save(rd_path, "PNG")
+              print(f"Generated {sq_path} and {rd_path} ({size}x{size})")
+          PY
+
+      - name: Ensure AndroidManifest Icons
         run: |
-          gradle bundleRelease --no-daemon \
-            -Pandroid.injected.signing.store.file="$GITHUB_WORKSPACE/app/release.keystore" \
-            -Pandroid.injected.signing.store.password="${{ secrets.STORE_PASSWORD }}" \
-            -Pandroid.injected.signing.key.alias="${{ secrets.KEY_ALIAS }}" \
-            -Pandroid.injected.signing.key.password="${{ secrets.KEY_PASSWORD }}"
+          python3 - <<'PY'
+          import re
+          path = "app/src/main/AndroidManifest.xml"
+          with open(path, "r", encoding="utf-8") as f:
+              text = f.read()
 
-      - name: Upload AAB
-        uses: actions/upload-artifact@v4
-        with:
-          name: deadline-build-9
-          path: app/build/outputs/bundle/release/*.aab
+          def ensure_attr(xml: str, attr: str, value: str) -> str:
+              pattern = rf'{re.escape(attr)}="[^"]*"'
+              if re.search(pattern, xml):
+                  return re.sub(pattern, f'{attr}="{value}"', xml, count=1)
+              return re.sub(r'(<application\b)', rf'\1\n        {attr}="{value}"', xml, count=1)
+
+          updated = ensure_attr(text, "android:icon", "@mipmap/ic_launcher")
+          updated = ensure_attr(updated, "android:roundIcon", "@mipmap/ic_launcher")
+
+          if updated != text:
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(updated)
+
+          assert 'android:icon="@mipmap/ic_launcher"' in updated, "Missing android:icon"
+          assert 'android:roundIcon="@mipmap/ic_launcher"' in updated, "Missing android:roundIcon"
+          print("Verified android:icon and android:round
