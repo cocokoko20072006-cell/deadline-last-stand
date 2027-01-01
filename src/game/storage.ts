@@ -35,6 +35,15 @@ export function createDefaultSave(): SaveData {
   };
 }
 
+function safeInt(value: unknown, fallback: number, min: number, max = Number.MAX_SAFE_INTEGER): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(num)));
+}
+
+const VALID_WEAPONS: WeaponId[] = ['pistol', 'shotgun', 'smg', 'ak47', 'plasma', 'rpg'];
+const VALID_UPGRADES: UpgradeId[] = ['maxHp', 'speed', 'magnet', 'shield', 'grenadeCap'];
+
 export function loadSave(): SaveData {
   const def = createDefaultSave();
   try {
@@ -42,38 +51,48 @@ export function loadSave(): SaveData {
     if (!raw) return def;
     const parsed = JSON.parse(raw) as Partial<SaveData>;
     const owned: WeaponId[] = Array.isArray(parsed.ownedWeapons)
-      ? Array.from(new Set<WeaponId>(['pistol', ...parsed.ownedWeapons]))
+      ? Array.from(
+          new Set<WeaponId>([
+            'pistol',
+            ...parsed.ownedWeapons.filter((w): w is WeaponId => VALID_WEAPONS.includes(w)),
+          ])
+        )
       : def.ownedWeapons;
     const equipped: WeaponId =
       parsed.equippedWeapon && owned.includes(parsed.equippedWeapon)
         ? parsed.equippedWeapon
         : 'pistol';
 
-    const weaponLevels: Record<WeaponId, number> = {
-      ...def.weaponLevels,
-      ...(parsed.weaponLevels || {}),
-    };
-    const upgrades: Record<UpgradeId, number> = {
-      ...def.upgrades,
-      ...(parsed.upgrades || {}),
-    };
+    const weaponLevels: Record<WeaponId, number> = { ...def.weaponLevels };
+    if (parsed.weaponLevels && typeof parsed.weaponLevels === 'object') {
+      for (const wid of VALID_WEAPONS) {
+        weaponLevels[wid] = safeInt(parsed.weaponLevels[wid], def.weaponLevels[wid], 1, 10);
+      }
+    }
+
+    const upgrades: Record<UpgradeId, number> = { ...def.upgrades };
+    if (parsed.upgrades && typeof parsed.upgrades === 'object') {
+      for (const uid of VALID_UPGRADES) {
+        upgrades[uid] = safeInt(parsed.upgrades[uid], def.upgrades[uid], 0, 10);
+      }
+    }
 
     return {
-      unlockedStage: Math.max(1, Math.min(30, parsed.unlockedStage || 1)),
-      currentStage: Math.max(1, Math.min(30, parsed.currentStage || 1)),
-      cash: Math.max(0, Math.floor(parsed.cash ?? def.cash)),
-      highScore: Math.max(0, Math.floor(parsed.highScore ?? 0)),
+      unlockedStage: safeInt(parsed.unlockedStage, 1, 1, 50),
+      currentStage: safeInt(parsed.currentStage, 1, 1, 50),
+      cash: safeInt(parsed.cash, def.cash, 0),
+      highScore: safeInt(parsed.highScore, 0, 0),
       ownedWeapons: owned,
       weaponLevels,
       equippedWeapon: equipped,
       upgrades,
-      droneLevel: Math.max(0, Math.min(5, Math.floor(parsed.droneLevel ?? 0))),
-      turrets: Math.max(0, Math.min(4, Math.floor(parsed.turrets ?? def.turrets))),
-      grenades: Math.max(0, Math.floor(parsed.grenades ?? def.grenades)),
-      medkits: Math.max(0, Math.floor(parsed.medkits ?? def.medkits)),
+      droneLevel: safeInt(parsed.droneLevel, 0, 0, 5),
+      turrets: safeInt(parsed.turrets, def.turrets, 0, 4),
+      grenades: safeInt(parsed.grenades, def.grenades, 0, 15),
+      medkits: safeInt(parsed.medkits, def.medkits, 0, 10),
       muted: Boolean(parsed.muted),
       lang: parsed.lang === 'ar' ? 'ar' : 'en',
-      totalKills: Math.max(0, Math.floor(parsed.totalKills ?? 0)),
+      totalKills: safeInt(parsed.totalKills, 0, 0),
     };
   } catch {
     return def;

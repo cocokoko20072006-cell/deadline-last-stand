@@ -12,6 +12,7 @@ interface StickVisual {
 interface FloatingMoveZoneProps {
   enabled: boolean;
   resetKey?: number;
+  occluded?: boolean;
   onMoveChange: (active: boolean, dx: number, dy: number) => void;
   onInteract: () => void;
   moveLabel: string;
@@ -23,6 +24,7 @@ const MOVE_DEAD_ZONE = 0.04;
 export function FloatingMoveZone({
   enabled,
   resetKey = 0,
+  occluded = false,
   onMoveChange,
   onInteract,
   moveLabel,
@@ -134,7 +136,7 @@ export function FloatingMoveZone({
 
   return (
     <div
-      className="pointer-events-auto fixed left-0 top-14 bottom-0 w-[48vw] z-[5] touch-none select-none"
+      className="pointer-events-auto fixed left-0 top-14 bottom-0 w-[44vw] z-[5] touch-none select-none"
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -143,13 +145,15 @@ export function FloatingMoveZone({
     >
       {!moveVis.active && (
         <div
-          className="pointer-events-none fixed flex h-24 w-24 items-center justify-center rounded-full border-2 border-dashed border-white/25 bg-black/20"
+          className={`pointer-events-none fixed flex h-24 w-24 items-center justify-center rounded-full border-2 border-dashed border-white/28 bg-black/10 hud-control-fade ${
+            occluded ? 'opacity-20' : 'opacity-80'
+          }`}
           style={{
-            left: 'max(2rem, env(safe-area-inset-left))',
-            bottom: 'max(5rem, calc(env(safe-area-inset-bottom) + 3.5rem))',
+            left: 'max(1.25rem, env(safe-area-inset-left))',
+            bottom: 'max(3.5rem, calc(env(safe-area-inset-bottom) + 2.5rem))',
           }}
         >
-          <span className="text-[11px] font-bold tracking-widest text-white/55 uppercase">
+          <span className="text-[11px] font-bold tracking-widest text-white/75 uppercase hud-text-shadow">
             {moveLabel}
           </span>
         </div>
@@ -157,11 +161,13 @@ export function FloatingMoveZone({
 
       {moveVis.active && (
         <div
-          className="pointer-events-none fixed flex h-28 w-28 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white/60 bg-black/35 shadow-xl"
+          className={`pointer-events-none fixed flex h-28 w-28 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white/55 bg-black/20 hud-control-fade ${
+            occluded ? 'opacity-70' : 'opacity-100'
+          }`}
           style={{ left: moveVis.originX, top: moveVis.originY }}
         >
           <div
-            className="h-12 w-12 rounded-full border-2 border-[#09090b] bg-[#f4f1ea]/95 shadow-lg"
+            className="h-12 w-12 rounded-full border-2 border-[#09090b] bg-[#f4f1ea]/90 shadow-lg"
             style={{
               transform: `translate(${moveVis.knobX}px, ${moveVis.knobY}px)`,
             }}
@@ -175,6 +181,7 @@ export function FloatingMoveZone({
 interface FixedFireStickProps {
   label: string;
   resetKey?: number;
+  occluded?: boolean;
   onAimChange: (active: boolean, dx: number, dy: number) => void;
   onInteract: () => void;
 }
@@ -184,6 +191,7 @@ const FIRE_MAX_DIST = 42;
 export function FixedFireStick({
   label,
   resetKey = 0,
+  occluded = false,
   onAimChange,
   onInteract,
 }: FixedFireStickProps) {
@@ -255,33 +263,35 @@ export function FixedFireStick({
       onPointerUp={handleUp}
       onPointerCancel={handleUp}
       onLostPointerCapture={handleUp}
-      className={`pointer-events-auto relative flex h-28 w-28 shrink-0 items-center justify-center rounded-full border-3 touch-none select-none shadow-2xl transition-colors ${
+      className={`pointer-events-auto relative flex h-24 w-24 sm:h-28 sm:w-28 shrink-0 items-center justify-center rounded-full border-2 touch-none select-none hud-control-fade ${
         knob.active
-          ? 'border-amber-300 bg-red-600/35'
-          : 'border-red-500/70 bg-black/45'
+          ? 'border-amber-300 bg-red-600/25 opacity-100'
+          : occluded
+            ? 'border-red-400/50 bg-black/15 opacity-25'
+            : 'border-red-500/65 bg-black/25 opacity-90'
       }`}
       aria-label={label}
     >
       {/* Subtle outer aim guide ticks */}
-      <span className="pointer-events-none absolute top-1.5 h-2 w-0.5 rounded bg-white/35" />
-      <span className="pointer-events-none absolute bottom-1.5 h-2 w-0.5 rounded bg-white/35" />
-      <span className="pointer-events-none absolute left-1.5 h-0.5 w-2 rounded bg-white/35" />
-      <span className="pointer-events-none absolute right-1.5 h-0.5 w-2 rounded bg-white/35" />
+      <span className="pointer-events-none absolute top-1.5 h-2 w-0.5 rounded bg-white/40" />
+      <span className="pointer-events-none absolute bottom-1.5 h-2 w-0.5 rounded bg-white/40" />
+      <span className="pointer-events-none absolute left-1.5 h-0.5 w-2 rounded bg-white/40" />
+      <span className="pointer-events-none absolute right-1.5 h-0.5 w-2 rounded bg-white/40" />
 
       {/* Inner movable fire/aim knob */}
       <div
-        className={`pointer-events-none flex h-14 w-14 items-center justify-center rounded-full border-2 border-[#09090b] shadow-lg transition-transform duration-75 ${
-          knob.active ? 'bg-amber-400 text-zinc-950 scale-105' : 'bg-red-600/90 text-white'
+        className={`pointer-events-none flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-full border-2 border-[#09090b] shadow-lg transition-transform duration-75 ${
+          knob.active ? 'bg-amber-400 text-zinc-950 scale-105' : 'bg-red-600/85 text-white'
         }`}
         style={{
           transform: `translate(${knob.x}px, ${knob.y}px)`,
         }}
       >
-        <Crosshair className="h-6 w-6 stroke-[2.5]" />
+        <Crosshair className="h-5 w-5 sm:h-6 sm:w-6 stroke-[2.5]" />
       </div>
 
       {!knob.active && (
-        <span className="pointer-events-none absolute -top-5 text-[10px] font-bold tracking-widest text-amber-300/80 uppercase">
+        <span className="pointer-events-none absolute -top-5 text-[10px] font-bold tracking-widest text-amber-300/90 uppercase hud-text-shadow">
           {label}
         </span>
       )}

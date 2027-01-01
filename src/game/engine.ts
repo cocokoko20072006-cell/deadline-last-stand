@@ -12,6 +12,7 @@ import {
   GRENADE_REFILL_COST,
   MAX_DRONE_LEVEL,
   MAX_MEDKITS,
+  MAX_STAGE,
   MAX_TURRETS,
   MEDKIT_COST,
   STAGES,
@@ -24,6 +25,15 @@ import {
   WORLD_HEIGHT,
   WORLD_WIDTH,
 } from './data';
+import { coopClient } from './net/coopClient';
+import type {
+  CoopRole,
+  CoopServerMessage,
+  NetWorldSnapshot,
+  PlayerActionEvent,
+  RemotePlayerState,
+} from './net/coopTypes';
+import { NETWORK_CONFIG } from './net/networkConfig';
 import { loadSave, persistSave } from './storage';
 import { generateObstacles, getGroundCanvas } from './textures';
 import type {
@@ -195,10 +205,47 @@ export class GameEngine {
   private cryoTimer = 0;
   private doubleCashTimer = 0;
 
+  // Grenade aiming preview state (hold-to-aim / release-to-throw)
+  private grenadeAiming = false;
+  private grenadeAimDragX = 0;
+  private grenadeAimDragY = 0;
+
+  // Helicopter Evacuation & Aerial Defense state (every 10 stages: 10, 20, 30)
+  private heliEvac = {
+    active: false,
+    timeLeft: 0,
+    totalTime: 180,
+    scrollOffset: 0,
+    rotorAngle: 0,
+    rotorSoundCd: 0,
+    supplyDropCd: 14,
+    nextCityEn: '',
+    nextCityAr: '',
+    bossSpawned: false,
+    bankAngle: 0,
+  };
+  private windStreaks: Array<{ x: number; y: number; len: number; spd: number; alpha: number }> = [];
+
   // AdMob / Interstitial / Revive state
   private adPaused = false;
   private reviveUsed = false;
   private onStageClear?: (clearedStage: number) => void;
+  private orientationTimer: number | null = null;
+  private particleCursor = 0;
+
+  // Online Co-op Multiplayer state
+  private coopRole: CoopRole = 'solo';
+  private coopRoomCode = '';
+  private coopUnsub: (() => void) | null = null;
+  private remotePlayer: RemotePlayerState | null = null;
+  private remoteTarget: { x: number; y: number; angle: number } | null = null;
+  private localDowned = false;
+  private localReviveProgress = 0;
+  private coopPlayerSyncAccum = 0;
+  private coopWorldSyncAccum = 0;
+  private coopGuestSpawnLeft = 0;
+  private coopGuestWave = 1;
+  private coopGuestTotalWaves = 2;
 
   // Menu roam zombies
   private menuCamAngle = 0;
@@ -286,6 +333,12 @@ export class GameEngine {
 
   public destroy() {
     cancelAnimationFrame(this.rafId);
+    if (this.orientationTimer !== null) {
+      window.clearTimeout(this.orientationTimer);
+      this.orientationTimer = null;
+    }
+    this.clearCoopSession();
+    this.grenadeAiming = false;
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('orientationchange', this.handleOrientationChange);
     window.removeEventListener('blur', this.handleBlur);
@@ -311,7 +364,13 @@ export class GameEngine {
 
   private handleOrientationChange = () => {
     this.resize();
-    window.setTimeout(() => this.resize(), 120);
+    if (this.orientationTimer !== null) {
+      window.clearTimeout(this.orientationTimer);
+    }
+    this.orientationTimer = window.setTimeout(() => {
+      this.orientationTimer = null;
+      this.resize();
+    }, 120);
   };
 
   private handleBlur = () => {
@@ -321,6 +380,8 @@ export class GameEngine {
   private handleVisibilityChange = () => {
     if (document.hidden) {
       this.resetInputState();
+    } else {
+      this.lastTime = performance.now();
     }
   };
 
@@ -340,6 +401,9 @@ export class GameEngine {
     this.player.fireCd = 0;
     this.player.recoilOffset = 0;
     this.player.muzzleFlash = 0;
+    this.grenadeAiming = false;
+    this.grenadeAimDragX = 0;
+    this.grenadeAimDragY = 0;
   }
 
   public resize() {
@@ -360,6 +424,7 @@ export class GameEngine {
   }
 
   private handleKeyDown = (e: KeyboardEvent) => {
+    if (this.adPaused) return;
     sound.unlock();
     const k = e.key.toLowerCase();
 
@@ -375,7 +440,9 @@ export class GameEngine {
       e.preventDefault();
       this.triggerDash();
     }
-    if (k === 'e' || k === 'g') this.triggerGrenade();
+    if ((k === 'e' || k === 'g') && !e.repeat) {
+      this.setGrenadeAiming(true);
+    }
     if (k === 'q' || k === 'f') this.triggerMedkit();
     if (k === 't' || k === 'c') this.triggerTurret();
 
@@ -387,7 +454,12 @@ export class GameEngine {
   };
 
   private handleKeyUp = (e: KeyboardEvent) => {
-    this.keys.delete(e.key.toLowerCase());
+    const k = e.key.toLowerCase();
+    this.keys.delete(k);
+    if ((k === 'e' || k === 'g') && this.grenadeAiming) {
+      this.setGrenadeAiming(false);
+      this.triggerGrenade();
+    }
   };
 
   private handlePointerMove = (e: PointerEvent) => {
@@ -399,6 +471,7 @@ export class GameEngine {
   };
 
   private handlePointerDown = (e: PointerEvent) => {
+    if (this.adPaused) return;
     sound.unlock();
     if (e.pointerType === 'touch') {
       this.isTouchActive = true;
@@ -531,13 +604,399 @@ export class GameEngine {
     this.emitHud();
   }
 
+  public setCoopSession(role: 'host' | 'guest', roomCode: string) {
+    this.coopRole = role;
+    this.coopRoomCode = roomCode;
+    this.remotePlayer = null;
+    this.remoteTarget = null;
+    this.localDowned = false;
+    this.localReviveProgress = 0;
+    if (!this.coopUnsub) {
+      this.coopUnsub = coopClient.subscribe(this.handleCoopMessage);
+    }
+    this.emitHud();
+  }
+
+  public clearCoopSession() {
+    this.coopRole = 'solo';
+    this.coopRoomCode = '';
+    this.remotePlayer = null;
+    this.remoteTarget = null;
+    this.localDowned = false;
+    this.localReviveProgress = 0;
+    if (this.coopUnsub) {
+      this.coopUnsub();
+      this.coopUnsub = null;
+    }
+    this.emitHud();
+  }
+
+  private handleCoopMessage = (msg: CoopServerMessage) => {
+    if (this.coopRole === 'solo') return;
+
+    if (msg.type === 'room:peer_left') {
+      this.remotePlayer = null;
+      this.remoteTarget = null;
+      this.showCallout(t(this.save.lang, 'ALLY LEFT', 'غادر صديقك'), '#f87171');
+      this.emitHud();
+      return;
+    }
+
+    if (msg.type === 'room:update' || msg.type === 'game:start') {
+      const me = msg.room.players.find((p) => p.id === coopClient.playerId);
+      if (me && me.role !== this.coopRole) {
+        this.coopRole = me.role;
+      }
+      if (msg.type === 'room:update' && msg.result) {
+        if (this.coopRole === 'guest') {
+          this.resetInputState();
+          this.shakeMag = 0;
+          this.hitStop = 0;
+          if (msg.result === 'stage_clear') {
+            if (this.stageIndex < MAX_STAGE && this.save.unlockedStage <= this.stageIndex) {
+              this.save.unlockedStage = this.stageIndex + 1;
+              this.commitSave();
+            }
+            this.mode = 'STAGE_CLEAR';
+            sound.stageClear();
+          } else if (msg.result === 'victory') {
+            this.mode = 'VICTORY';
+            sound.stageClear();
+          } else if (msg.result === 'game_over') {
+            this.mode = 'GAME_OVER';
+            sound.gameOver();
+          }
+          this.emitHud();
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'player:state') {
+      const s = msg.state;
+      if (!this.remotePlayer) {
+        this.remotePlayer = { ...s };
+      } else {
+        this.remotePlayer = {
+          ...s,
+          x: this.remotePlayer.x,
+          y: this.remotePlayer.y,
+          angle: this.remotePlayer.angle,
+        };
+      }
+      this.remoteTarget = { x: s.x, y: s.y, angle: s.angle };
+      return;
+    }
+
+    if (msg.type === 'player:event') {
+      this.applyRemoteEvent(msg.event);
+      return;
+    }
+
+    if (msg.type === 'host:world' && this.coopRole === 'guest') {
+      this.applyHostWorldSnapshot(msg.world);
+    }
+  };
+
+  private applyRemoteEvent(ev: PlayerActionEvent) {
+    if (this.mode !== 'PLAYING') return;
+    if (ev.kind === 'shoot') {
+      const cfg = WEAPONS[ev.weapon];
+      sound.shoot(ev.weapon);
+      this.spawnBullet({
+        x: ev.x,
+        y: ev.y,
+        vx: Math.cos(ev.angle) * cfg.bulletSpeed,
+        vy: Math.sin(ev.angle) * cfg.bulletSpeed,
+        damage: 0, // visual-only tracer; Host reconciles real damage via damage_zombie
+        knockback: 0,
+        radius: ev.weapon === 'rpg' ? 9 : ev.weapon === 'plasma' ? 6 : 4,
+        maxLife: cfg.range / cfg.bulletSpeed,
+        color: cfg.color,
+        tracerColor: '#67e8f9',
+        fromEnemy: false,
+        weaponId: ev.weapon,
+        explosiveRadius: 0,
+        isCrit: Boolean(ev.isCrit),
+        pierce: 0,
+      });
+    } else if (ev.kind === 'grenade') {
+      sound.throwGrenade();
+      this.grenades.push({
+        x: ev.x,
+        y: ev.y,
+        z: 22,
+        vx: ev.vx,
+        vy: ev.vy,
+        vz: ev.vz,
+        angle: ev.angle,
+        vAngle: 12,
+        fuse: 1.35,
+        maxFuse: 1.35,
+        radius: ev.radius,
+        damage: this.coopRole === 'host' ? ev.damage : 0,
+        beepCd: 0.28,
+        hasBounced: false,
+      });
+    } else if (ev.kind === 'turret') {
+      sound.turretDeploy();
+      this.turrets.push({
+        id: this.nextEntityId++,
+        x: ev.x,
+        y: ev.y,
+        angle: ev.angle,
+        life: 18,
+        maxLife: 18,
+        fireCd: 0.25,
+        muzzleFlash: 0,
+        damage: this.coopRole === 'host' ? ev.damage : 0,
+      });
+    } else if (ev.kind === 'dash') {
+      sound.dash();
+      this.spawnParticle(ev.x, ev.y + 8, 0, 0, 9, 'rgba(56,189,248,0.5)', 0.3, 'smoke');
+    } else if (ev.kind === 'explosion' && this.coopRole === 'guest') {
+      this.triggerExplosion(ev.x, ev.y, ev.radius, 0, false, Boolean(ev.toxic));
+    } else if (ev.kind === 'damage_zombie' && this.coopRole === 'host') {
+      const z = this.zombies.find((item) => item.id === ev.zombieId);
+      if (z) {
+        this.damageZombie(z, ev.dmg, ev.kbX, ev.kbY, ev.isCrit);
+      }
+    } else if (ev.kind === 'damage_prop' && this.coopRole === 'host') {
+      const prop = this.props.find((p) => p.id === ev.propId);
+      if (prop && !prop.destroyed) {
+        prop.hp -= ev.dmg;
+        prop.hitFlash = 1;
+        if (prop.hp <= 0) this.destroyProp(prop);
+      }
+    } else if (ev.kind === 'revive_tick') {
+      this.localReviveProgress = ev.progress;
+      if (ev.completed && this.localDowned) {
+        this.localDowned = false;
+        this.localReviveProgress = 0;
+        this.player.hp = Math.round(this.player.maxHp * 0.65);
+        this.player.shield = this.player.maxShield;
+        this.player.invulnTimer = 2.0;
+        sound.powerup('cryo');
+        this.showCallout(t(this.save.lang, 'REVIVED BY ALLY!', 'أنعشك صديقك!'), '#38bdf8');
+      }
+    } else if (ev.kind === 'pickup_claim' && this.coopRole === 'host') {
+      for (let i = this.pickups.length - 1; i >= 0; i--) {
+        if (Math.hypot(this.pickups[i].x - ev.x, this.pickups[i].y - ev.y) < 60) {
+          this.pickups.splice(i, 1);
+          break;
+        }
+      }
+    }
+  }
+
+  private applyHostWorldSnapshot(w: NetWorldSnapshot) {
+    this.coopGuestSpawnLeft = w.spawnLeft;
+    this.coopGuestWave = w.wave;
+    this.coopGuestTotalWaves = w.totalWaves;
+    this.overdriveTimer = w.overdrive;
+    this.cryoTimer = w.cryo;
+    this.doubleCashTimer = w.doublecash;
+
+    if (w.heliActive && !this.heliEvac.active) {
+      this.heliEvac = {
+        active: true,
+        timeLeft: w.heliTimeLeft,
+        totalTime: w.heliTotalTime,
+        scrollOffset: w.heliScroll,
+        rotorAngle: 0,
+        rotorSoundCd: 0.05,
+        supplyDropCd: 99,
+        nextCityEn: w.heliNextEn,
+        nextCityAr: w.heliNextAr,
+        bossSpawned: false,
+        bankAngle: 0,
+      };
+      this.obstacles = [];
+      this.props = [];
+      this.decals = [];
+      this.windStreaks = [];
+      for (let i = 0; i < 32; i++) {
+        this.windStreaks.push({
+          x: Math.random() * this.viewW,
+          y: Math.random() * this.viewH,
+          len: 28 + Math.random() * 58,
+          spd: 520 + Math.random() * 340,
+          alpha: 0.12 + Math.random() * 0.22,
+        });
+      }
+      sound.heliEvacHorn();
+    } else if (w.heliActive) {
+      this.heliEvac.timeLeft = w.heliTimeLeft;
+      this.heliEvac.totalTime = w.heliTotalTime;
+      this.heliEvac.scrollOffset = w.heliScroll;
+      this.heliEvac.nextCityEn = w.heliNextEn;
+      this.heliEvac.nextCityAr = w.heliNextAr;
+    } else if (!w.heliActive && this.heliEvac.active) {
+      this.heliEvac.active = false;
+      this.windStreaks = [];
+    }
+
+    // Reconcile zombies cleanly by ID with smooth position blend
+    const seenIds = new Set<number>();
+    const existingById = new Map(this.zombies.map((z) => [z.id, z]));
+    const nextZombies: Zombie[] = [];
+    for (const nz of w.zombies) {
+      seenIds.add(nz.id);
+      const ex = existingById.get(nz.id);
+      if (ex) {
+        ex.x += (nz.x - ex.x) * 0.55;
+        ex.y += (nz.y - ex.y) * 0.55;
+        ex.angle = nz.a;
+        ex.hp = nz.hp;
+        ex.maxHp = nz.mhp;
+        ex.state = nz.s as Zombie['state'];
+        ex.hitFlash = Math.max(ex.hitFlash, nz.hf);
+        ex.bossPhase = nz.bp;
+        ex.bossName = nz.bn;
+        nextZombies.push(ex);
+      } else {
+        nextZombies.push({
+          id: nz.id,
+          type: nz.t,
+          x: nz.x,
+          y: nz.y,
+          vx: 0,
+          vy: 0,
+          radius: nz.r,
+          hp: nz.hp,
+          maxHp: nz.mhp,
+          speed: 110,
+          damage: 14,
+          angle: nz.a,
+          animPhase: Math.random() * 6,
+          hitFlash: nz.hf,
+          attackCd: 0.5,
+          specialCd: 2,
+          state: nz.s as Zombie['state'],
+          stateTimer: 0,
+          chargeDirX: 0,
+          chargeDirY: 0,
+          beepTimer: 0.25,
+          cashValue: 12,
+          scoreValue: 25,
+          bossPhase: nz.bp,
+          bossName: nz.bn,
+        });
+      }
+    }
+    this.zombies = nextZombies;
+
+    // Sync props destruction state
+    for (const np of w.props) {
+      const local = this.props.find((p) => p.id === np.id);
+      if (local) {
+        local.hp = np.hp;
+        if (np.d && !local.destroyed) {
+          local.destroyed = true;
+        }
+      }
+    }
+
+    // Sync pickups
+    this.pickups = w.pickups.slice(0, 48).map((pk) => ({
+      x: pk.x,
+      y: pk.y,
+      vx: 0,
+      vy: 0,
+      kind: pk.k as Pickup['kind'],
+      value: pk.v,
+      life: 14,
+      bob: this.time * 4,
+      magnetized: false,
+    }));
+  }
+
+  private buildHostWorldSnapshot(): NetWorldSnapshot {
+    const stageCfg = STAGES[this.stageIndex - 1];
+    return {
+      stage: this.stageIndex,
+      theme: this.theme,
+      wave: this.waveIndex + 1,
+      totalWaves: stageCfg.waves.length,
+      spawnLeft: this.spawnQueue.length,
+      mode: this.mode,
+      zombies: this.zombies.slice(0, 48).map((z) => ({
+        id: z.id,
+        t: z.type,
+        x: Math.round(z.x),
+        y: Math.round(z.y),
+        a: Number(z.angle.toFixed(2)),
+        hp: Math.max(0, Math.ceil(z.hp)),
+        mhp: z.maxHp,
+        r: z.radius,
+        s: z.state,
+        hf: Number(z.hitFlash.toFixed(2)),
+        bp: z.bossPhase,
+        bn: z.bossName,
+      })),
+      props: this.props.map((p) => ({
+        id: p.id,
+        x: Math.round(p.x),
+        y: Math.round(p.y),
+        hp: Math.max(0, Math.ceil(p.hp)),
+        d: p.destroyed,
+      })),
+      pickups: this.pickups.slice(0, 36).map((pk) => ({
+        x: Math.round(pk.x),
+        y: Math.round(pk.y),
+        k: pk.kind,
+        v: pk.value,
+      })),
+      heliActive: this.heliEvac.active,
+      heliTimeLeft: Number(this.heliEvac.timeLeft.toFixed(1)),
+      heliTotalTime: this.heliEvac.totalTime,
+      heliScroll: Math.round(this.heliEvac.scrollOffset),
+      heliNextEn: this.heliEvac.nextCityEn,
+      heliNextAr: this.heliEvac.nextCityAr,
+      overdrive: Number(this.overdriveTimer.toFixed(1)),
+      cryo: Number(this.cryoTimer.toFixed(1)),
+      doublecash: Number(this.doubleCashTimer.toFixed(1)),
+    };
+  }
+
+  private getLocalPlayerNetState(): RemotePlayerState {
+    const p = this.player;
+    return {
+      id: coopClient.playerId || 'local',
+      name: this.coopRole === 'host' ? 'P1' : 'P2',
+      role: this.coopRole === 'host' ? 'host' : 'guest',
+      x: Math.round(p.x),
+      y: Math.round(p.y),
+      angle: Number(p.angle.toFixed(2)),
+      weapon: this.save.equippedWeapon,
+      hp: Math.ceil(p.hp),
+      maxHp: p.maxHp,
+      shield: Math.ceil(p.shield),
+      maxShield: p.maxShield,
+      reloading: p.reloading,
+      dashTimer: Number(p.dashTimer.toFixed(2)),
+      animPhase: Number(p.animPhase.toFixed(2)),
+      hitFlash: Number(p.hitFlash.toFixed(2)),
+      muzzleFlash: Number(p.muzzleFlash.toFixed(2)),
+      downed: this.localDowned,
+      reviveProgress: Number(this.localReviveProgress.toFixed(2)),
+      kills: this.stageKills,
+      score: this.score,
+    };
+  }
+
   public startStage(stageNum: number) {
     sound.unlock();
     this.resetInputState();
-    const clamped = Math.max(1, Math.min(30, stageNum));
+    const clamped = Math.max(1, Math.min(MAX_STAGE, stageNum));
     const stageCfg = STAGES[clamped - 1];
     this.stageIndex = clamped;
     this.save.currentStage = clamped;
+    this.localDowned = false;
+    this.localReviveProgress = 0;
+    this.coopGuestSpawnLeft = 0;
+    this.coopGuestWave = 1;
+    this.coopGuestTotalWaves = stageCfg.waves.length;
     this.commitSave();
 
     this.theme = stageCfg.theme;
@@ -550,7 +1009,9 @@ export class GameEngine {
     // Reset player stats from save
     const maxHp = getPlayerMaxHp(this.save.upgrades);
     const maxShield = getPlayerMaxShield(this.save.upgrades);
-    this.player.x = WORLD_WIDTH / 2;
+    // Offset spawn slightly in Co-op so Host & Guest don't stack on top of each other
+    const coopOffset = this.coopRole === 'host' ? -46 : this.coopRole === 'guest' ? 46 : 0;
+    this.player.x = WORLD_WIDTH / 2 + coopOffset;
     this.player.y = WORLD_HEIGHT / 2;
     this.player.vx = 0;
     this.player.vy = 0;
@@ -593,6 +1054,11 @@ export class GameEngine {
     this.comboTimer = 0;
     this.bestCombo = 0;
     this.reviveUsed = false;
+    this.heliEvac.active = false;
+    this.heliEvac.timeLeft = 0;
+    this.heliEvac.scrollOffset = 0;
+    this.heliEvac.bossSpawned = false;
+    this.windStreaks = [];
 
     // Begin Wave 1
     this.waveIndex = 0;
@@ -603,7 +1069,12 @@ export class GameEngine {
   }
 
   public switchWeapon(id: WeaponId) {
-    if (!this.save.ownedWeapons.includes(id) || this.save.equippedWeapon === id) return;
+    if (!this.save.ownedWeapons.includes(id)) return;
+    if (this.save.equippedWeapon === id) {
+      // Tapping the already equipped weapon reloads directly
+      this.triggerReload();
+      return;
+    }
     this.save.equippedWeapon = id;
     this.player.reloading = false;
     this.player.reloadTimer = 0;
@@ -618,6 +1089,8 @@ export class GameEngine {
     const w = WEAPONS[id];
     if (this.save.ownedWeapons.includes(id)) {
       this.save.equippedWeapon = id;
+      this.player.reloading = false;
+      this.player.reloadTimer = 0;
       sound.reload(true);
       this.commitSave();
       this.emitHud();
@@ -731,6 +1204,15 @@ export class GameEngine {
     sound.turretDeploy();
     this.shockwaves.push({ x: tx, y: ty, r: 8, maxR: 52, life: 0.28, maxLife: 0.28, color: '#f59e0b' });
     this.addFloatingText(tx, ty - 28, t(this.save.lang, 'TURRET ACTIVE', 'تم نشر المدفع!'), '#fbbf24', 1.1);
+    if (this.coopRole !== 'solo') {
+      coopClient.sendPlayerEvent({
+        kind: 'turret',
+        x: tx,
+        y: ty,
+        angle: this.player.angle,
+        damage: 24 + this.stageIndex * 4,
+      });
+    }
     this.emitHud();
   }
 
@@ -743,6 +1225,9 @@ export class GameEngine {
     this.player.reloadDuration = stats.reloadTime;
     this.player.reloadTimer = stats.reloadTime;
     sound.reload(false);
+    if (this.coopRole !== 'solo') {
+      coopClient.sendPlayerEvent({ kind: 'reload' });
+    }
     this.emitHud();
   }
 
@@ -773,6 +1258,9 @@ export class GameEngine {
     this.player.invulnTimer = Math.max(this.player.invulnTimer, 0.25);
     this.player.dashCd = 2.0;
     sound.dash();
+    if (this.coopRole !== 'solo') {
+      coopClient.sendPlayerEvent({ kind: 'dash', x: this.player.x, y: this.player.y });
+    }
     for (let i = 0; i < 10; i++) {
       this.spawnParticle(
         this.player.x,
@@ -787,25 +1275,109 @@ export class GameEngine {
     }
   }
 
+  public setGrenadeAiming(active: boolean, dragDx = 0, dragDy = 0) {
+    if (this.mode !== 'PLAYING' || this.save.grenades <= 0) {
+      this.grenadeAiming = false;
+      this.grenadeAimDragX = 0;
+      this.grenadeAimDragY = 0;
+      return;
+    }
+    this.grenadeAiming = active;
+    this.grenadeAimDragX = dragDx;
+    this.grenadeAimDragY = dragDy;
+  }
+
+  private computeGrenadeThrowParams(): {
+    angle: number;
+    speed: number;
+    vz: number;
+    targetX: number;
+    targetY: number;
+  } {
+    const p = this.player;
+    const gravity = 780;
+    let angle = p.angle;
+    let targetDist = 290;
+
+    if (Math.hypot(this.grenadeAimDragX, this.grenadeAimDragY) > 0.18) {
+      angle = Math.atan2(this.grenadeAimDragY, this.grenadeAimDragX);
+      const dragMag = Math.min(1, Math.hypot(this.grenadeAimDragX, this.grenadeAimDragY));
+      targetDist = 175 + dragMag * 265;
+    } else if (this.hasMouseMoved && !this.isTouchActive) {
+      const wm = this.screenToWorld(this.mouseX, this.mouseY);
+      angle = Math.atan2(wm.y - p.y, wm.x - p.x);
+      targetDist = Math.max(150, Math.min(430, Math.hypot(wm.x - p.x, wm.y - p.y)));
+    } else if (this.assistedTarget && this.zombies.includes(this.assistedTarget)) {
+      angle = Math.atan2(this.assistedTarget.y - p.y, this.assistedTarget.x - p.x);
+      targetDist = Math.max(150, Math.min(420, Math.hypot(this.assistedTarget.x - p.x, this.assistedTarget.y - p.y)));
+    } else if (this.zombies.length > 0) {
+      // Find nearest zombie cluster in forward direction
+      let bestScore = Infinity;
+      for (const z of this.zombies) {
+        const d = Math.hypot(z.x - p.x, z.y - p.y);
+        if (d < 100 || d > 470) continue;
+        let diff = Math.atan2(z.y - p.y, z.x - p.x) - p.angle;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        const sc = Math.abs(diff) * 260 + d * 0.55;
+        if (sc < bestScore) {
+          bestScore = sc;
+          angle = Math.atan2(z.y - p.y, z.x - p.x);
+          targetDist = Math.max(150, Math.min(420, d));
+        }
+      }
+    }
+
+    const vz = 315;
+    const flightTime = (2 * vz) / gravity; // ~0.81s crisp arc to first bounce
+    const speed = targetDist / (flightTime * 1.18);
+    const targetX = Math.max(60, Math.min(WORLD_WIDTH - 60, p.x + Math.cos(angle) * targetDist));
+    const targetY = Math.max(60, Math.min(WORLD_HEIGHT - 60, p.y + Math.sin(angle) * targetDist));
+    return { angle, speed, vz, targetX, targetY };
+  }
+
   public triggerGrenade() {
     if (this.mode !== 'PLAYING' || this.save.grenades <= 0) return;
+    const params = this.computeGrenadeThrowParams();
+    this.grenadeAiming = false;
+    this.grenadeAimDragX = 0;
+    this.grenadeAimDragY = 0;
     this.save.grenades -= 1;
     this.commitSave();
-    const angle = this.player.angle;
-    const speed = 420;
+    const gx = this.player.x + Math.cos(params.angle) * 22;
+    const gy = this.player.y + Math.sin(params.angle) * 22;
+    const gvx = Math.cos(params.angle) * params.speed;
+    const gvy = Math.sin(params.angle) * params.speed;
+    const gDamage = 280 + this.stageIndex * 22;
     this.grenades.push({
-      x: this.player.x + Math.cos(angle) * 20,
-      y: this.player.y + Math.sin(angle) * 20,
-      z: 18,
-      vx: Math.cos(angle) * speed,
-      vy: Math.sin(angle) * speed,
-      vz: 210,
-      fuse: 1.25,
-      maxFuse: 1.25,
-      radius: 165,
-      damage: 240 + this.stageIndex * 18,
+      x: gx,
+      y: gy,
+      z: 22,
+      vx: gvx,
+      vy: gvy,
+      vz: params.vz,
+      angle: params.angle,
+      vAngle: 12,
+      fuse: 1.35,
+      maxFuse: 1.35,
+      radius: 182,
+      damage: this.coopRole === 'guest' ? 0 : gDamage,
       beepCd: 0.28,
+      hasBounced: false,
     });
+    if (this.coopRole !== 'solo') {
+      coopClient.sendPlayerEvent({
+        kind: 'grenade',
+        x: gx,
+        y: gy,
+        vx: gvx,
+        vy: gvy,
+        vz: params.vz,
+        angle: params.angle,
+        radius: 182,
+        damage: gDamage,
+      });
+    }
     sound.throwGrenade();
     this.emitHud();
   }
@@ -853,12 +1425,25 @@ export class GameEngine {
     this.turrets = [];
     this.shockwaves = [];
     this.afterimages = [];
+    this.spawnQueue = [];
+    this.waveWarning = false;
+    this.waveDelay = 0;
+    this.activeBossName = '';
+    this.banner = null;
+    this.callout = null;
+    this.heliEvac.active = false;
+    this.heliEvac.timeLeft = 0;
+    this.heliEvac.scrollOffset = 0;
+    this.heliEvac.bossSpawned = false;
+    this.heliEvac.bankAngle = 0;
+    this.windStreaks = [];
     this.overdriveTimer = 0;
     this.cryoTimer = 0;
     this.doubleCashTimer = 0;
     this.drone.x = WORLD_WIDTH / 2 + 52;
     this.drone.y = WORLD_HEIGHT / 2 - 42;
     this.drone.fireCd = 0.2;
+    this.particleCursor = 0;
     for (const b of this.bullets) b.active = false;
     for (const p of this.particles) p.active = false;
   }
@@ -962,8 +1547,11 @@ export class GameEngine {
       'juggernaut',
       'phantom',
     ];
+    // Co-op Online Mode is noticeably harder (+35% zombie wave size!)
+    const countMult = this.coopRole !== 'solo' ? 1.35 : 1;
     for (const tp of types) {
-      const count = waveCfg.counts[tp] || 0;
+      const baseCount = waveCfg.counts[tp] || 0;
+      const count = baseCount > 0 ? Math.max(1, Math.round(baseCount * countMult)) : 0;
       for (let i = 0; i < count; i++) this.spawnQueue.push(tp);
     }
     // Shuffle non-boss queue
@@ -1161,8 +1749,11 @@ export class GameEngine {
         break;
     }
 
-    const hpScaled = Math.round(hp * (type === 'boss' ? 1 : stageCfg.hpScale));
-    const speedScaled = speed * (menuRoam ? 0.54 : stageCfg.speedScale);
+    // Co-op Online difficulty boost: +45% zombie HP (+60% Boss HP) and +8% speed
+    const coopHpMult = this.coopRole !== 'solo' ? (type === 'boss' ? 1.6 : 1.45) : 1;
+    const coopSpdMult = this.coopRole !== 'solo' ? 1.08 : 1;
+    const hpScaled = Math.round(hp * (type === 'boss' ? 1 : stageCfg.hpScale) * coopHpMult);
+    const speedScaled = speed * (menuRoam ? 0.54 : stageCfg.speedScale) * coopSpdMult;
     const dmgScaled = Math.round(damage * (1 + (this.stageIndex - 1) * 0.032));
 
     this.zombies.push({
@@ -1288,20 +1879,79 @@ export class GameEngine {
       }
     }
 
-    this.updateWaves(dt);
-    this.updatePlayer(dt);
+    // Guest relies on Host for wave spawning & authoritative zombies, while running local movement/bullets/fx
+    if (this.coopRole !== 'guest') {
+      if (this.heliEvac.active) {
+        this.updateHeliEvac(dt);
+      } else {
+        this.updateWaves(dt);
+      }
+    } else if (this.heliEvac.active) {
+      this.heliEvac.rotorAngle += dt * 36;
+      this.heliEvac.rotorSoundCd -= dt;
+      if (this.heliEvac.rotorSoundCd <= 0) {
+        sound.heliRotorTick(0.75);
+        this.heliEvac.rotorSoundCd = 0.145;
+      }
+      for (const ws of this.windStreaks) {
+        ws.y += ws.spd * dt;
+        if (ws.y > this.viewH + 60) {
+          ws.y = -ws.len - Math.random() * 120;
+          ws.x = Math.random() * this.viewW;
+        }
+      }
+    }
+
+    if (!this.localDowned) {
+      this.updatePlayer(dt);
+    } else {
+      this.player.vx = 0;
+      this.player.vy = 0;
+      this.player.hitFlash = Math.max(0, this.player.hitFlash - dt * 5);
+    }
+
+    // Smooth remote teammate interpolation & automatic revive when standing near downed ally
+    if (this.coopRole !== 'solo' && this.remotePlayer && this.remoteTarget) {
+      const rp = this.remotePlayer;
+      rp.x += (this.remoteTarget.x - rp.x) * Math.min(1, dt * 14);
+      rp.y += (this.remoteTarget.y - rp.y) * Math.min(1, dt * 14);
+      rp.angle = this.remoteTarget.angle;
+      rp.muzzleFlash = Math.max(0, rp.muzzleFlash - dt * 14);
+      if (rp.downed && !this.localDowned) {
+        const dAlly = Math.hypot(this.player.x - rp.x, this.player.y - rp.y);
+        if (dAlly < 76) {
+          rp.reviveProgress = Math.min(1, (rp.reviveProgress || 0) + dt * 0.55);
+          coopClient.sendPlayerEvent({
+            kind: 'revive_tick',
+            progress: rp.reviveProgress,
+            completed: rp.reviveProgress >= 1,
+          });
+          if (rp.reviveProgress >= 1) {
+            rp.downed = false;
+            rp.reviveProgress = 0;
+            this.showCallout(t(this.save.lang, 'ALLY REVIVED!', 'تم إنعاش صديقك!'), '#38bdf8');
+          }
+        }
+      }
+    }
+
     for (const prop of this.props) {
       if (prop.hitFlash > 0) prop.hitFlash = Math.max(0, prop.hitFlash - dt * 7);
     }
     this.updateBullets(dt);
 
-    // Ambient zombie groans & low-HP heartbeat
+    // Diverse ambient zombie groans / snarls / screeches & low-HP heartbeat
     if (this.zombies.length > 0) {
       this.zombieGroanCd -= dt;
       if (this.zombieGroanCd <= 0) {
         const hasBoss = this.zombies.some((z) => z.type === 'boss');
-        sound.zombieGroan(hasBoss && Math.random() < 0.45);
-        this.zombieGroanCd = 2.6 + Math.random() * 2.8;
+        const hasFast = this.zombies.some((z) => z.type === 'runner' || z.type === 'leaper');
+        const hasHeavy = this.zombies.some((z) => z.type === 'brute' || z.type === 'juggernaut' || z.type === 'riot');
+        const r = Math.random();
+        const variant =
+          hasFast && r < 0.34 ? 'screech' : hasHeavy && r < 0.68 ? 'snarl' : 'groan';
+        sound.zombieGroan(hasBoss && Math.random() < 0.42, variant);
+        this.zombieGroanCd = 2.2 + Math.random() * 2.5;
       }
     }
     if (this.player.hp > 0 && this.player.hp < this.player.maxHp * 0.32) {
@@ -1314,20 +1964,268 @@ export class GameEngine {
     this.updateGrenades(dt);
     this.updateDrone(dt);
     this.updateTurrets(dt);
-    this.updateZombies(dt);
+    if (this.coopRole !== 'guest') {
+      this.updateZombies(dt);
+    } else {
+      for (const z of this.zombies) {
+        z.hitFlash = Math.max(0, z.hitFlash - dt * 6);
+        z.animPhase += dt * 7.2;
+      }
+    }
     this.updatePuddles(dt);
     this.updatePickups(dt);
     this.updateParticles(dt);
     this.updateDecalsAndShells(dt);
     this.updateTextsAndShockwaves(dt);
 
+    // Online Co-op network sync broadcast (throttled)
+    if (this.coopRole !== 'solo') {
+      this.coopPlayerSyncAccum += dt;
+      if (this.coopPlayerSyncAccum >= 1 / NETWORK_CONFIG.playerSyncHz) {
+        this.coopPlayerSyncAccum = 0;
+        coopClient.sendPlayerState(this.getLocalPlayerNetState());
+      }
+      if (this.coopRole === 'host') {
+        this.coopWorldSyncAccum += dt;
+        if (this.coopWorldSyncAccum >= 1 / NETWORK_CONFIG.worldSyncHz) {
+          this.coopWorldSyncAccum = 0;
+          coopClient.sendHostWorld(this.buildHostWorldSnapshot());
+        }
+        // If both Host and Guest are downed, end the stage
+        if (this.localDowned && this.remotePlayer && this.remotePlayer.downed) {
+          this.triggerGameOverNow();
+        }
+      }
+    }
+
     // Smooth camera following player + slight aim lead
-    const lookAhead = 58;
+    const lookAhead = this.heliEvac.active ? 32 : 58;
     const targetX = this.player.x + Math.cos(this.player.angle) * lookAhead;
     const targetY = this.player.y + Math.sin(this.player.angle) * lookAhead;
     const smooth = 1 - Math.exp(-7.5 * dt);
     this.camX += (targetX - this.camX) * smooth;
     this.camY += (targetY - this.camY) * smooth;
+  }
+
+  private startHeliEvac() {
+    const duration =
+      this.stageIndex >= 50
+        ? 450
+        : this.stageIndex >= 40
+          ? 390
+          : this.stageIndex >= 30
+            ? 330
+            : this.stageIndex >= 20
+              ? 270
+              : 180; // 3m (10), 4.5m (20), 5.5m (30), 6.5m (40), 7.5m (50)
+    const nextCityEn =
+      this.stageIndex === 10
+        ? 'QUARANTINE HOSPITAL'
+        : this.stageIndex === 20
+          ? 'DEAD CITY CORE'
+          : this.stageIndex === 30
+            ? 'CURSED HARBOR'
+            : this.stageIndex === 40
+              ? 'ZERO BUNKER'
+              : 'SAFE ZONE EXTRACTION';
+    const nextCityAr =
+      this.stageIndex === 10
+        ? 'مستشفى الحجر الصحي'
+        : this.stageIndex === 20
+          ? 'قلب المدينة الميتة'
+          : this.stageIndex === 30
+            ? 'الميناء الملعون'
+            : this.stageIndex === 40
+              ? 'المخبأ الصفر'
+              : 'منطقة الإخلاء الآمنة';
+
+    this.heliEvac = {
+      active: true,
+      timeLeft: duration,
+      totalTime: duration,
+      scrollOffset: 0,
+      rotorAngle: 0,
+      rotorSoundCd: 0.05,
+      supplyDropCd: 12,
+      nextCityEn,
+      nextCityAr,
+      bossSpawned: false,
+      bankAngle: 0,
+    };
+
+    // Clear ground obstacles so the helicopter flies freely overhead
+    this.obstacles = [];
+    this.props = [];
+    this.puddles = [];
+    this.decals = [];
+    this.shells = [];
+    this.turrets = [];
+    this.zombies = [];
+    this.grenades = [];
+    this.spawnQueue = [];
+    this.waveWarning = true;
+    this.spawnTimer = 0.6;
+
+    // Restore some hull HP & full shield for the evacuation run
+    this.player.hp = Math.min(this.player.maxHp, this.player.hp + Math.round(this.player.maxHp * 0.45));
+    this.player.shield = this.player.maxShield;
+    this.player.invulnTimer = 2.0;
+    this.player.x = WORLD_WIDTH / 2;
+    this.player.y = WORLD_HEIGHT / 2;
+
+    // Wind streaks for flight speed sensation
+    this.windStreaks = [];
+    for (let i = 0; i < 36; i++) {
+      this.windStreaks.push({
+        x: Math.random() * this.viewW,
+        y: Math.random() * this.viewH,
+        len: 28 + Math.random() * 58,
+        spd: 520 + Math.random() * 340,
+        alpha: 0.12 + Math.random() * 0.22,
+      });
+    }
+
+    sound.heliEvacHorn();
+    this.flashColor = '#fbbf24';
+    this.flashOverlay = 0.28;
+    this.showBanner(
+      t(this.save.lang, 'HELI EVACUATION!', 'إخلاء بالهليكوبتر!'),
+      t(this.save.lang, `DEFEND FOR ${Math.round(duration / 60 * 10) / 10} MIN · TO ${nextCityEn}`, `دافع أثناء الطيران نحو ${nextCityAr}`),
+      '#fbbf24'
+    );
+    this.emitHud();
+  }
+
+  private updateHeliEvac(dt: number) {
+    const h = this.heliEvac;
+    h.timeLeft = Math.max(0, h.timeLeft - dt);
+    h.scrollOffset = (h.scrollOffset + 340 * dt) % WORLD_HEIGHT;
+    h.rotorAngle += dt * 36;
+    const targetBank = Math.max(-0.22, Math.min(0.22, this.player.vx / 1100));
+    h.bankAngle += (targetBank - h.bankAngle) * Math.min(1, dt * 8);
+
+    // Subtle rhythmic rotor sound
+    h.rotorSoundCd -= dt;
+    if (h.rotorSoundCd <= 0) {
+      sound.heliRotorTick(0.85);
+      h.rotorSoundCd = 0.145;
+    }
+
+    // Wind streaks flying past
+    for (const ws of this.windStreaks) {
+      ws.y += ws.spd * dt;
+      if (ws.y > this.viewH + 60) {
+        ws.y = -ws.len - Math.random() * 120;
+        ws.x = Math.random() * this.viewW;
+      }
+    }
+    // Ground scorch/blood decals scroll smoothly beneath the flying helicopter
+    for (let i = this.decals.length - 1; i >= 0; i--) {
+      this.decals[i].y += 340 * dt;
+      if (this.decals[i].y > WORLD_HEIGHT + 120) this.decals.splice(i, 1);
+    }
+
+    // Occasional air-drop supplies (grenades, medkits, buffs, big cash)
+    h.supplyDropCd -= dt;
+    if (h.supplyDropCd <= 0) {
+      h.supplyDropCd = 13 + Math.random() * 6;
+      const sx = 180 + Math.random() * (WORLD_WIDTH - 360);
+      const sy = 150 + Math.random() * (WORLD_HEIGHT - 300);
+      const kinds: Pickup['kind'][] = ['medkit', 'grenade', 'shield', 'overdrive', 'cryo', 'doublecash', 'bigcoin'];
+      const pick = kinds[Math.floor(Math.random() * kinds.length)];
+      this.spawnPickup(sx, sy, pick, pick === 'bigcoin' ? 60 : pick === 'shield' ? 30 : 1);
+      this.showCallout(t(this.save.lang, 'AIR DROP!', 'إمداد جوي!'), '#38bdf8');
+    }
+
+    // Escalating aerial horde waves
+    const progress = 1 - h.timeLeft / Math.max(1, h.totalTime);
+    const maxOnScreen = Math.min(40, 14 + Math.floor(progress * 20) + (this.stageIndex >= 20 ? 4 : 0));
+    this.spawnTimer -= dt;
+    if (this.spawnTimer <= 0 && this.zombies.length < maxOnScreen) {
+      const interval = Math.max(0.28, 0.72 - progress * 0.34 - (this.stageIndex / 30) * 0.12);
+      this.spawnTimer = interval;
+
+      const r = Math.random();
+      let type: ZombieType = 'walker';
+      if (this.stageIndex >= 20 && r > 0.9) type = 'phantom';
+      else if (this.stageIndex >= 20 && r > 0.82) type = 'juggernaut';
+      else if (r > 0.74) type = 'spitter';
+      else if (r > 0.62) type = 'leaper';
+      else if (r > 0.52) type = 'exploder';
+      else if (r > 0.42) type = 'brute';
+      else if (r > 0.33) type = 'riot';
+      else if (r > 0.16) type = 'runner';
+      this.spawnZombie(type);
+    }
+
+    // Dramatic mini-boss ambush at ~65% flight progress
+    if (!h.bossSpawned && progress >= 0.65) {
+      h.bossSpawned = true;
+      this.activeBossName = t(
+        this.save.lang,
+        this.stageIndex === 10
+          ? 'SKY HUNTER'
+          : this.stageIndex === 20
+            ? 'PLAGUE WRAITH'
+            : this.stageIndex === 30
+              ? 'OMEGA CHASER'
+              : this.stageIndex === 40
+                ? 'STORM RAPTOR'
+                : 'FALLOUT REAPER',
+        this.stageIndex === 10
+          ? 'صياد السماء'
+          : this.stageIndex === 20
+            ? 'طيف الطاعون'
+            : this.stageIndex === 30
+              ? 'مطارد أوميغا'
+              : this.stageIndex === 40
+                ? 'صقر العاصفة'
+                : 'حاصد الإشعاع'
+      );
+      this.spawnZombie('boss');
+      sound.waveHorn(true);
+      this.showBanner(
+        t(this.save.lang, 'INTERCEPTOR BOSS!', 'زعيم يعترض الطائرة!'),
+        this.activeBossName,
+        '#ef4444'
+      );
+    }
+
+    // Finished evacuation timer!
+    if (h.timeLeft <= 0) {
+      h.active = false;
+      const evacBonus = this.stageIndex * 55 + 200;
+      this.save.cash += evacBonus;
+      this.stageCashEarned += evacBonus;
+      this.finishCurrentStage();
+    }
+  }
+
+  private finishCurrentStage() {
+    const stageCfg = STAGES[this.stageIndex - 1];
+    const bonus = stageCfg.cashBonus;
+    this.save.cash += bonus;
+    this.stageCashEarned += bonus;
+    if (this.score > this.save.highScore) this.save.highScore = this.score;
+    if (this.stageIndex < MAX_STAGE && this.save.unlockedStage <= this.stageIndex) {
+      this.save.unlockedStage = this.stageIndex + 1;
+    }
+    this.commitSave();
+    sound.stageClear();
+    const isVictory = this.stageIndex >= MAX_STAGE;
+    this.mode = isVictory ? 'VICTORY' : 'STAGE_CLEAR';
+    if (this.coopRole === 'host') {
+      coopClient.reportGameResult(
+        isVictory ? 'victory' : 'stage_clear',
+        this.stageIndex,
+        Math.min(MAX_STAGE, this.stageIndex + 1)
+      );
+    }
+    this.resetInputState();
+    this.shakeMag = 0;
+    this.hitStop = 0;
+    this.emitHud();
+    this.onStageClear?.(this.stageIndex);
   }
 
   private updateWaves(dt: number) {
@@ -1347,23 +2245,11 @@ export class GameEngine {
         if (this.waveIndex + 1 < stageCfg.waves.length) {
           this.waveIndex += 1;
           this.beginWave();
+        } else if (this.stageIndex % 10 === 0 && !this.heliEvac.active) {
+          // Every 10 stages (10, 20, 30): launch Helicopter Evacuation & Aerial Defense!
+          this.startHeliEvac();
         } else {
-          // Stage Cleared!
-          const bonus = stageCfg.cashBonus;
-          this.save.cash += bonus;
-          this.stageCashEarned += bonus;
-          if (this.score > this.save.highScore) this.save.highScore = this.score;
-          if (this.stageIndex < 30 && this.save.unlockedStage <= this.stageIndex) {
-            this.save.unlockedStage = this.stageIndex + 1;
-          }
-          this.commitSave();
-          sound.stageClear();
-          this.mode = this.stageIndex >= 30 ? 'VICTORY' : 'STAGE_CLEAR';
-          this.resetInputState();
-          this.shakeMag = 0;
-          this.hitStop = 0;
-          this.emitHud();
-          this.onStageClear?.(this.stageIndex);
+          this.finishCurrentStage();
         }
       }
     }
@@ -1428,6 +2314,7 @@ export class GameEngine {
       p.vy = p.dashDirY * dashSpeed;
       if (Math.random() < 0.7) {
         this.afterimages.push({ x: p.x, y: p.y, angle: p.angle, life: 0.2 });
+        if (this.afterimages.length > 18) this.afterimages.shift();
       }
     } else {
       p.vx = ix * speed;
@@ -1715,6 +2602,16 @@ export class GameEngine {
     this.shakeMag = Math.max(this.shakeMag, Math.min(5.5, cfg.recoil * 0.42));
     sound.shoot(wid);
 
+    if (this.coopRole !== 'solo') {
+      coopClient.sendPlayerEvent({
+        kind: 'shoot',
+        weapon: wid,
+        x: mx,
+        y: my,
+        angle: this.player.angle,
+      });
+    }
+
     if (this.weaponAmmo[wid] === 0) {
       this.triggerReload();
     }
@@ -1801,12 +2698,18 @@ export class GameEngine {
       for (const prop of this.props) {
         if (prop.destroyed) continue;
         if (Math.hypot(b.x - prop.x, b.y - prop.y) < b.radius + prop.radius) {
-          prop.hp -= b.damage;
           prop.hitFlash = 1;
           for (let i = 0; i < 4; i++) {
             this.spawnParticle(b.x, b.y, (Math.random() - 0.5) * 160, (Math.random() - 0.5) * 160, 3, prop.kind === 'crate' ? '#d97706' : '#fbbf24', 0.2, 'spark');
           }
-          if (prop.hp <= 0) this.destroyProp(prop);
+          if (this.coopRole === 'guest') {
+            if (b.damage > 0) {
+              coopClient.sendPlayerEvent({ kind: 'damage_prop', propId: prop.id, dmg: b.damage });
+            }
+          } else {
+            prop.hp -= b.damage;
+            if (prop.hp <= 0) this.destroyProp(prop);
+          }
           if (b.explosiveRadius > 0) {
             this.triggerExplosion(b.x, b.y, b.explosiveRadius, b.damage, true);
           }
@@ -1913,28 +2816,74 @@ export class GameEngine {
       g.beepCd -= dt;
       if (g.beepCd <= 0) {
         sound.beep(g.fuse < 0.45);
-        g.beepCd = g.fuse < 0.45 ? 0.14 : 0.28;
+        g.beepCd = g.fuse < 0.45 ? 0.12 : 0.25;
       }
 
+      const prevX = g.x;
+      const prevY = g.y;
       g.x += g.vx * dt;
       g.y += g.vy * dt;
       g.z += g.vz * dt;
-      g.vz -= 680 * dt;
+      g.vz -= 780 * dt;
+      g.angle += g.vAngle * dt;
+
+      // Subtle trailing spark while fuse burns
+      if (Math.random() < 0.42) {
+        this.spawnParticle(
+          g.x,
+          g.y - g.z * 0.72,
+          (Math.random() - 0.5) * 40,
+          (Math.random() - 0.5) * 40 - 25,
+          2.2,
+          g.fuse < 0.4 ? '#ef4444' : '#fde047',
+          0.18,
+          'spark'
+        );
+      }
+
       if (g.z <= 0) {
         g.z = 0;
-        g.vz = Math.abs(g.vz) * 0.45;
-        g.vx *= 0.62;
-        g.vy *= 0.62;
+        if (Math.abs(g.vz) > 45) {
+          sound.grenadeBounce();
+          g.hasBounced = true;
+          // Dust puff on ground bounce
+          for (let d = 0; d < 4; d++) {
+            this.spawnParticle(g.x, g.y + 4, (Math.random() - 0.5) * 65, (Math.random() - 0.5) * 45, 4.5, 'rgba(200,190,175,0.45)', 0.25, 'smoke');
+          }
+        }
+        g.vz = Math.abs(g.vz) * 0.42;
+        g.vx *= 0.58;
+        g.vy *= 0.58;
+        g.vAngle *= 0.62;
+      }
+
+      // Bounce off map obstacles realistically
+      for (const o of this.obstacles) {
+        if (g.z < 26 && g.x > o.x - 8 && g.x < o.x + o.w + 8 && g.y > o.y - 8 && g.y < o.y + o.h + 8) {
+          const hitHoriz = prevX <= o.x - 8 || prevX >= o.x + o.w + 8;
+          if (hitHoriz) g.vx *= -0.58;
+          else g.vy *= -0.58;
+          g.x = prevX;
+          g.y = prevY;
+          sound.grenadeBounce();
+          break;
+        }
       }
 
       // Bounce off arena edges
-      if (g.x < 46 || g.x > WORLD_WIDTH - 46) g.vx *= -0.6;
-      if (g.y < 46 || g.y > WORLD_HEIGHT - 46) g.vy *= -0.6;
+      if (g.x < 46 || g.x > WORLD_WIDTH - 46) {
+        g.vx *= -0.6;
+        sound.grenadeBounce();
+      }
+      if (g.y < 46 || g.y > WORLD_HEIGHT - 46) {
+        g.vy *= -0.6;
+        sound.grenadeBounce();
+      }
       g.x = Math.max(46, Math.min(WORLD_WIDTH - 46, g.x));
       g.y = Math.max(46, Math.min(WORLD_HEIGHT - 46, g.y));
 
       if (g.fuse <= 0) {
-        this.triggerExplosion(g.x, g.y, g.radius, g.damage, true);
+        this.triggerExplosion(g.x, g.y, g.radius, g.damage, !this.heliEvac.active);
         this.grenades.splice(i, 1);
       }
     }
@@ -1949,34 +2898,54 @@ export class GameEngine {
     toxic = false
   ) {
     sound.explosion(radius >= 150);
-    this.shakeMag = Math.max(this.shakeMag, radius >= 150 ? 18 : 12);
-    this.hitStop = Math.max(this.hitStop, 0.042);
-    this.flashOverlay = toxic ? 0.16 : 0.22;
-    this.flashColor = toxic ? '#84cc16' : '#f97316';
+    if (this.coopRole === 'host' && damage > 0) {
+      coopClient.sendPlayerEvent({ kind: 'explosion', x, y, radius, toxic });
+    }
+    this.shakeMag = Math.max(this.shakeMag, radius >= 150 ? 22 : 14);
+    this.hitStop = Math.max(this.hitStop, 0.048);
+    this.flashOverlay = toxic ? 0.2 : 0.3;
+    this.flashColor = toxic ? '#84cc16' : '#fbbf24';
 
-    this.addDecal(x, y, radius * 0.56, toxic ? '#2a3d14' : '#111111', 'scorch');
+    this.addDecal(x, y, radius * 0.62, toxic ? '#2a3d14' : '#0f0e0d', 'scorch');
+    // Double expanding shockwave rings
     this.shockwaves.push({
       x,
       y,
-      r: 12,
-      maxR: radius * 1.15,
-      life: 0.34,
-      maxLife: 0.34,
-      color: toxic ? '#a3e635' : '#fb923c',
+      r: 10,
+      maxR: radius * 1.25,
+      life: 0.38,
+      maxLife: 0.38,
+      color: toxic ? '#a3e635' : '#fef08a',
     });
+    this.shockwaves.push({
+      x,
+      y,
+      r: 6,
+      maxR: radius * 0.92,
+      life: 0.28,
+      maxLife: 0.28,
+      color: toxic ? '#4d7c0f' : '#ea580c',
+    });
+    if (this.shockwaves.length > 28) this.shockwaves.splice(0, this.shockwaves.length - 28);
 
-    for (let i = 0; i < 28; i++) {
+    // Fiery core + high-velocity sparks + dark shrapnel chunks + dense smoke plume
+    for (let i = 0; i < 36; i++) {
       const a = Math.random() * Math.PI * 2;
-      const spd = 80 + Math.random() * 290;
+      const spd = 90 + Math.random() * 340;
       const col = toxic
         ? i % 2 === 0 ? '#a3e635' : '#4d7c0f'
-        : i % 3 === 0 ? '#fef08a' : i % 2 === 0 ? '#f97316' : '#dc2626';
-      this.spawnParticle(x, y, Math.cos(a) * spd, Math.sin(a) * spd, 6 + Math.random() * 11, col, 0.42 + Math.random() * 0.25, 'spark');
+        : i % 4 === 0 ? '#fef9c3' : i % 3 === 0 ? '#fde047' : i % 2 === 0 ? '#f97316' : '#dc2626';
+      this.spawnParticle(x, y, Math.cos(a) * spd, Math.sin(a) * spd, 6 + Math.random() * 13, col, 0.44 + Math.random() * 0.28, 'spark');
     }
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 14; i++) {
       const a = Math.random() * Math.PI * 2;
-      const spd = 25 + Math.random() * 110;
-      this.spawnParticle(x, y, Math.cos(a) * spd, Math.sin(a) * spd, 16 + Math.random() * 18, 'rgba(38,34,34,0.72)', 0.72 + Math.random() * 0.3, 'smoke');
+      const spd = 120 + Math.random() * 260;
+      this.spawnParticle(x, y, Math.cos(a) * spd, Math.sin(a) * spd, 5 + Math.random() * 6, '#1c1917', 0.55 + Math.random() * 0.25, 'debris');
+    }
+    for (let i = 0; i < 18; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = 25 + Math.random() * 135;
+      this.spawnParticle(x, y, Math.cos(a) * spd, Math.sin(a) * spd, 18 + Math.random() * 22, 'rgba(32,28,28,0.78)', 0.8 + Math.random() * 0.35, 'smoke');
     }
 
     // Damage zombies in blast radius
@@ -2014,6 +2983,31 @@ export class GameEngine {
   }
 
   private damageZombie(z: Zombie, dmg: number, kbX: number, kbY: number, isCrit: boolean) {
+    if (dmg <= 0) return;
+    if (this.coopRole === 'guest') {
+      // Guest applies instant visual feedback and sends authoritative damage request to Host
+      z.hitFlash = 1;
+      sound.hitZombie(isCrit);
+      if (this.texts.length < MAX_FLOATING_TEXTS) {
+        this.addFloatingText(
+          z.x + (Math.random() - 0.5) * 18,
+          z.y - z.radius - 6,
+          isCrit ? `${dmg}!` : `${dmg}`,
+          isCrit ? '#fde047' : '#67e8f9',
+          isCrit ? 1.15 : 0.9
+        );
+      }
+      coopClient.sendPlayerEvent({
+        kind: 'damage_zombie',
+        zombieId: z.id,
+        dmg,
+        kbX,
+        kbY,
+        isCrit,
+      });
+      return;
+    }
+
     z.hp -= dmg;
     z.hitFlash = 1;
     const kbMult =
@@ -2174,8 +3168,25 @@ export class GameEngine {
       z.attackCd = Math.max(0, z.attackCd - dt);
       z.specialCd = Math.max(0, z.specialCd - dt);
 
-      const dx = p.x - z.x;
-      const dy = p.y - z.y;
+      // In Co-op, zombies chase whichever living player is closer!
+      let targetX = p.x;
+      let targetY = p.y;
+      if (this.coopRole !== 'solo' && this.remotePlayer && !this.remotePlayer.downed) {
+        if (this.localDowned) {
+          targetX = this.remotePlayer.x;
+          targetY = this.remotePlayer.y;
+        } else {
+          const dLocal = Math.hypot(p.x - z.x, p.y - z.y);
+          const dMate = Math.hypot(this.remotePlayer.x - z.x, this.remotePlayer.y - z.y);
+          if (dMate < dLocal) {
+            targetX = this.remotePlayer.x;
+            targetY = this.remotePlayer.y;
+          }
+        }
+      }
+
+      const dx = targetX - z.x;
+      const dy = targetY - z.y;
       const dist = Math.hypot(dx, dy) || 1;
       const dirX = dx / dist;
       const dirY = dy / dist;
@@ -2423,8 +3434,8 @@ export class GameEngine {
               z.stateTimer = 0.55;
               z.specialCd = z.bossPhase === 3 ? 3.4 : 4.8;
             } else {
-              // Summon mini-zombies!
-              const count = z.bossPhase === 3 ? 4 : 2;
+              // Summon mini-zombies (capped so long fights / heli evac stay smooth on mobile)
+              const count = Math.min(z.bossPhase === 3 ? 4 : 2, Math.max(0, 44 - this.zombies.length));
               for (let k = 0; k < count; k++) {
                 const sa = Math.random() * Math.PI * 2;
                 const mini: Zombie = {
@@ -2557,20 +3568,41 @@ export class GameEngine {
     this.addFloatingText(p.x, p.y - 30, `-${amount}`, '#f87171', 1.15);
 
     if (p.hp <= 0) {
-      if (this.score > this.save.highScore) this.save.highScore = this.score;
-      this.commitSave();
-      sound.gameOver();
-      this.mode = 'GAME_OVER';
-      this.resetInputState();
-      this.shakeMag = 0;
-      this.hitStop = 0;
-      this.emitHud();
+      if (this.coopRole !== 'solo' && this.remotePlayer && !this.remotePlayer.downed) {
+        // Go DOWNED so teammate can walk over and revive!
+        if (!this.localDowned) {
+          this.localDowned = true;
+          this.localReviveProgress = 0;
+          this.resetInputState();
+          this.showCallout(t(this.save.lang, 'DOWNED! ALLY CAN REVIVE', 'سقطت! صديقك يمكنه إنعاشك'), '#ef4444');
+          coopClient.sendPlayerState(this.getLocalPlayerNetState());
+          this.emitHud();
+        }
+        return;
+      }
+      this.triggerGameOverNow();
     }
+  }
+
+  private triggerGameOverNow() {
+    if (this.mode !== 'PLAYING') return;
+    if (this.score > this.save.highScore) this.save.highScore = this.score;
+    this.commitSave();
+    sound.gameOver();
+    this.mode = 'GAME_OVER';
+    if (this.coopRole === 'host') {
+      coopClient.reportGameResult('game_over', this.stageIndex);
+    }
+    this.resetInputState();
+    this.shakeMag = 0;
+    this.hitStop = 0;
+    this.emitHud();
   }
 
   private spawnAcidPuddle(x: number, y: number, radius = 56) {
     sound.acidSplash();
     this.puddles.push({ x, y, radius, life: 5.5, maxLife: 5.5, tickCd: 0.2 });
+    if (this.puddles.length > 16) this.puddles.shift();
     for (let i = 0; i < 9; i++) {
       const a = Math.random() * Math.PI * 2;
       this.spawnParticle(x, y, Math.cos(a) * 90, Math.sin(a) * 90, 4 + Math.random() * 4, '#a3e635', 0.32, 'blood');
@@ -2595,6 +3627,10 @@ export class GameEngine {
   private spawnPickup(x: number, y: number, kind: Pickup['kind'], value: number) {
     const a = Math.random() * Math.PI * 2;
     const spd = 65 + Math.random() * 80;
+    if (this.pickups.length >= 48) {
+      const coinIdx = this.pickups.findIndex((pk) => pk.kind === 'coin');
+      this.pickups.splice(coinIdx >= 0 ? coinIdx : 0, 1);
+    }
     this.pickups.push({
       x,
       y,
@@ -2676,6 +3712,9 @@ export class GameEngine {
           this.shockwaves.push({ x: p.x, y: p.y, r: 10, maxR: 95, life: 0.3, maxLife: 0.3, color: '#4ade80' });
           this.showCallout(t(this.save.lang, 'DOUBLE CASH!', 'فلوس مضاعفة!'), '#4ade80');
         }
+        if (this.coopRole === 'guest') {
+          coopClient.sendPlayerEvent({ kind: 'pickup_claim', x: pk.x, y: pk.y });
+        }
         this.pickups.splice(i, 1);
         continue;
       }
@@ -2713,8 +3752,19 @@ export class GameEngine {
     maxLife: number,
     kind: Particle['kind']
   ) {
-    let slot = this.particles.find((pt) => !pt.active);
-    if (!slot) slot = this.particles[Math.floor(Math.random() * MAX_PARTICLES)];
+    let slot: Particle | null = null;
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      const idx = (this.particleCursor + i) % MAX_PARTICLES;
+      if (!this.particles[idx].active) {
+        slot = this.particles[idx];
+        this.particleCursor = (idx + 1) % MAX_PARTICLES;
+        break;
+      }
+    }
+    if (!slot) {
+      slot = this.particles[this.particleCursor];
+      this.particleCursor = (this.particleCursor + 1) % MAX_PARTICLES;
+    }
     slot.active = true;
     slot.x = x;
     slot.y = y;
@@ -2826,7 +3876,15 @@ export class GameEngine {
     const ctx = this.ctx;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.fillStyle =
-      this.theme === 'hospital' ? '#14191b' : this.theme === 'deadcity' ? '#1a1112' : '#1b1a17';
+      this.theme === 'hospital'
+        ? '#14191b'
+        : this.theme === 'harbor'
+          ? '#0c1824'
+          : this.theme === 'bunker'
+            ? '#131316'
+            : this.theme === 'deadcity'
+              ? '#1a1112'
+              : '#1b1a17';
     ctx.fillRect(0, 0, this.viewW, this.viewH);
 
     // Clamp camera within world softly
@@ -2844,8 +3902,16 @@ export class GameEngine {
     ctx.scale(this.zoom, this.zoom);
     ctx.translate(-cx, -cy);
 
-    // Terrain
-    if (this.groundCanvas) ctx.drawImage(this.groundCanvas, 0, 0);
+    // Terrain (scrolling vertically during Helicopter Evacuation to convey flight!)
+    if (this.groundCanvas) {
+      if (this.heliEvac.active) {
+        const sy = this.heliEvac.scrollOffset;
+        ctx.drawImage(this.groundCanvas, 0, sy - WORLD_HEIGHT);
+        ctx.drawImage(this.groundCanvas, 0, sy);
+      } else {
+        ctx.drawImage(this.groundCanvas, 0, 0);
+      }
+    }
 
     // Decals (blood, slime, scorch)
     for (const d of this.decals) {
@@ -3026,10 +4092,15 @@ export class GameEngine {
       ctx.restore();
     }
 
-    // Depth-sorted characters (zombies + player + turrets + helper drone)
+    // Depth-sorted characters (zombies + player/helicopter + turrets + helper drone)
     const drawList: Array<{ y: number; draw: () => void }> = [];
     if (this.mode !== 'MENU') {
-      drawList.push({ y: this.player.y, draw: () => this.drawPlayer(ctx) });
+      if (!this.heliEvac.active) {
+        drawList.push({ y: this.player.y, draw: () => this.drawPlayer(ctx) });
+        if (this.coopRole !== 'solo' && this.remotePlayer) {
+          drawList.push({ y: this.remotePlayer.y, draw: () => this.drawRemotePlayer(ctx) });
+        }
+      }
       for (const tr of this.turrets) {
         drawList.push({ y: tr.y, draw: () => this.drawTurret(ctx, tr) });
       }
@@ -3043,25 +4114,42 @@ export class GameEngine {
     drawList.sort((a, b) => a.y - b.y);
     for (const item of drawList) item.draw();
 
+    // Helicopter rendered above ground zombies when in Evacuation Defense!
+    if (this.mode !== 'MENU' && this.heliEvac.active) {
+      this.drawHelicopter(ctx);
+    }
+
+    // Grenade Aiming Trajectory Arc & Blast Radius Indicator
+    if (this.mode === 'PLAYING' && this.grenadeAiming && this.save.grenades > 0) {
+      this.drawGrenadePreview(ctx);
+    }
+
     // Grenades
     for (const g of this.grenades) {
-      ctx.fillStyle = 'rgba(0,0,0,0.4)';
+      ctx.fillStyle = 'rgba(0,0,0,0.42)';
       ctx.beginPath();
-      ctx.ellipse(g.x, g.y + 6, 9, 5, 0, 0, Math.PI * 2);
+      ctx.ellipse(g.x, g.y + 6, 9 + g.z * 0.04, 5 + g.z * 0.02, 0, 0, Math.PI * 2);
       ctx.fill();
+      ctx.save();
+      ctx.translate(g.x, g.y - g.z * 0.72);
+      ctx.rotate(g.angle);
       ctx.fillStyle = '#3f6212';
       ctx.strokeStyle = '#09090b';
       ctx.lineWidth = 2.5;
       ctx.beginPath();
-      ctx.arc(g.x, g.y - g.z * 0.7, 8, 0, Math.PI * 2);
+      ctx.ellipse(0, 0, 9.5, 7.5, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      if (Math.sin(this.time * 24) > 0) {
+      // Lever cap
+      ctx.fillStyle = '#71717a';
+      ctx.fillRect(-3, -10, 6, 4);
+      if (Math.sin(this.time * (g.fuse < 0.4 ? 38 : 22)) > 0) {
         ctx.fillStyle = '#ef4444';
         ctx.beginPath();
-        ctx.arc(g.x, g.y - g.z * 0.7 - 2, 3, 0, Math.PI * 2);
+        ctx.arc(0, -1, 3.2, 0, Math.PI * 2);
         ctx.fill();
       }
+      ctx.restore();
     }
 
     // Bullets & tracers
@@ -3140,6 +4228,21 @@ export class GameEngine {
     // Theme atmosphere & vignette overlays
     this.drawAtmosphere(ctx);
 
+    // High-speed wind streaks during Helicopter Evacuation
+    if (this.mode === 'PLAYING' && this.heliEvac.active) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(241, 245, 249, 0.25)';
+      ctx.lineWidth = 1.6;
+      for (const ws of this.windStreaks) {
+        ctx.globalAlpha = ws.alpha;
+        ctx.beginPath();
+        ctx.moveTo(ws.x, ws.y);
+        ctx.lineTo(ws.x, ws.y + ws.len);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
     // Off-screen zombie arrows when few remain
     if (this.mode === 'PLAYING' && this.zombies.length > 0 && this.zombies.length <= 6) {
       this.drawOffscreenIndicators(ctx, cx, cy);
@@ -3198,6 +4301,25 @@ export class GameEngine {
       ctx.fillRect(0, 0, this.viewW, this.viewH);
     } else if (this.theme === 'hospital') {
       ctx.fillStyle = 'rgba(20, 62, 78, 0.16)';
+      ctx.fillRect(0, 0, this.viewW, this.viewH);
+    } else if (this.theme === 'harbor') {
+      ctx.fillStyle = 'rgba(14, 58, 92, 0.2)';
+      ctx.fillRect(0, 0, this.viewW, this.viewH);
+      // Light diagonal storm rain streaks
+      ctx.save();
+      ctx.strokeStyle = 'rgba(186, 230, 253, 0.16)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      for (let i = 0; i < 24; i++) {
+        const rx = ((i * 97 + this.time * 420) % (this.viewW + 140)) - 70;
+        const ry = ((i * 61 + this.time * 680) % (this.viewH + 140)) - 70;
+        ctx.moveTo(rx, ry);
+        ctx.lineTo(rx - 14, ry + 24);
+      }
+      ctx.stroke();
+      ctx.restore();
+    } else if (this.theme === 'bunker') {
+      ctx.fillStyle = 'rgba(146, 64, 14, 0.12)';
       ctx.fillRect(0, 0, this.viewW, this.viewH);
     } else {
       ctx.fillStyle = 'rgba(130, 20, 34, 0.14)';
@@ -3625,6 +4747,97 @@ export class GameEngine {
       ctx.stroke();
       ctx.restore();
     }
+
+    // Downed pulsing ring in Co-op
+    if (this.localDowned) {
+      ctx.save();
+      ctx.strokeStyle = `rgba(239, 68, 68, ${0.55 + Math.sin(this.time * 12) * 0.35})`;
+      ctx.lineWidth = 4;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 34, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  private drawRemotePlayer(ctx: CanvasRenderingContext2D) {
+    const rp = this.remotePlayer;
+    if (!rp) return;
+    const stride = Math.sin(rp.animPhase) * 6;
+
+    ctx.save();
+    ctx.translate(rp.x, rp.y);
+
+    // Shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.42)';
+    ctx.beginPath();
+    ctx.ellipse(3, 13, 19, 10, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Downed revival ring
+    if (rp.downed) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(239,68,68,0.85)';
+      ctx.lineWidth = 4;
+      ctx.setLineDash([7, 5]);
+      ctx.beginPath();
+      ctx.arc(0, 0, 36, 0, Math.PI * 2);
+      ctx.stroke();
+      if (rp.reviveProgress > 0) {
+        ctx.setLineDash([]);
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.arc(0, 0, 42, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * rp.reviveProgress);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    ctx.rotate(rp.angle);
+    // Boots
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(-6 + stride, -13, 10, 7);
+    ctx.fillRect(-6 - stride, 6, 10, 7);
+    // Distinct cyan/teal co-op teammate suit
+    ctx.fillStyle = rp.downed ? '#7f1d1d' : rp.hitFlash > 0.2 ? '#f87171' : '#0f766e';
+    ctx.strokeStyle = '#09090b';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(-13, -16, 24, 32, 9);
+    ctx.fill();
+    ctx.stroke();
+    // Vest stripe
+    ctx.fillStyle = '#22d3ee';
+    ctx.fillRect(-4, -10, 10, 20);
+    // Gun silhouette
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(4, 4, 21, 6);
+    ctx.strokeRect(4, 4, 21, 6);
+    // Helmet & visor
+    ctx.fillStyle = '#134e4a';
+    ctx.beginPath();
+    ctx.arc(0, 0, 12.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#fde047';
+    ctx.fillRect(4, -7, 7, 14);
+    ctx.restore();
+
+    // Teammate name tag + micro HP bar
+    ctx.save();
+    ctx.font = 'bold 11px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = rp.downed ? '#fca5a5' : '#67e8f9';
+    ctx.fillText(rp.downed ? `${rp.name} · REVIVE` : rp.name, rp.x, rp.y - 31);
+    const bw = 38;
+    const ratio = Math.max(0, Math.min(1, rp.hp / Math.max(1, rp.maxHp)));
+    ctx.fillStyle = 'rgba(0,0,0,0.65)';
+    ctx.fillRect(rp.x - bw / 2, rp.y - 26, bw, 4);
+    ctx.fillStyle = rp.downed ? '#ef4444' : '#22d3ee';
+    ctx.fillRect(rp.x - bw / 2, rp.y - 26, bw * ratio, 4);
+    ctx.restore();
   }
 
   private drawZombie(ctx: CanvasRenderingContext2D, z: Zombie) {
@@ -3870,9 +5083,12 @@ export class GameEngine {
       stageName: stageCfg.name,
       stageNameAr: stageCfg.nameAr,
       theme: stageCfg.theme,
-      wave: this.waveIndex + 1,
-      totalWaves: stageCfg.waves.length,
-      zombiesRemaining: this.zombies.length + this.spawnQueue.length,
+      wave: this.coopRole === 'guest' ? this.coopGuestWave : this.waveIndex + 1,
+      totalWaves: this.coopRole === 'guest' ? this.coopGuestTotalWaves : stageCfg.waves.length,
+      zombiesRemaining:
+        this.coopRole === 'guest'
+          ? this.zombies.length + this.coopGuestSpawnLeft
+          : this.zombies.length + this.spawnQueue.length,
       hp: Math.ceil(this.player.hp),
       maxHp: this.player.maxHp,
       shield: Math.ceil(this.player.shield),
@@ -3922,7 +5138,289 @@ export class GameEngine {
         cryo: this.cryoTimer,
         doublecash: this.doubleCashTimer,
       },
+      heliEvac: this.heliEvac.active
+        ? {
+            active: true,
+            timeLeft: this.heliEvac.timeLeft,
+            totalTime: this.heliEvac.totalTime,
+            nextCityEn: this.heliEvac.nextCityEn,
+            nextCityAr: this.heliEvac.nextCityAr,
+          }
+        : null,
+      occlusion: this.computeControlOcclusion(),
+      coop:
+        this.coopRole !== 'solo'
+          ? {
+              active: true,
+              role: this.coopRole,
+              roomCode: this.coopRoomCode,
+              mateName: this.remotePlayer?.name || (this.coopRole === 'host' ? 'P2' : 'P1'),
+              mateHp: this.remotePlayer ? Math.ceil(this.remotePlayer.hp) : 0,
+              mateMaxHp: this.remotePlayer?.maxHp || 100,
+              mateDowned: Boolean(this.remotePlayer?.downed),
+              localDowned: this.localDowned,
+              difficultyBoostPct: 45,
+            }
+          : null,
     });
+  }
+
+  private computeControlOcclusion() {
+    const empty = { leftPad: false, rightStick: false, actionButtons: false, weaponBar: false };
+    if (this.mode !== 'PLAYING') return empty;
+    const halfW = this.viewW / (2 * this.zoom);
+    const halfH = this.viewH / (2 * this.zoom);
+    const cx = WORLD_WIDTH > halfW * 2 ? Math.max(halfW, Math.min(WORLD_WIDTH - halfW, this.camX)) : WORLD_WIDTH / 2;
+    const cy = WORLD_HEIGHT > halfH * 2 ? Math.max(halfH, Math.min(WORLD_HEIGHT - halfH, this.camY)) : WORLD_HEIGHT / 2;
+
+    const toScreen = (wx: number, wy: number) => ({
+      x: (wx - cx) * this.zoom + this.viewW / 2,
+      y: (wy - cy) * this.zoom + this.viewH / 2,
+    });
+
+    const compact = this.viewW < 640;
+    const leftEdge = compact ? 140 : 175;
+    const rightStickLeft = this.viewW - (compact ? 128 : 165);
+    const actionLeft = this.viewW - (compact ? 245 : 335);
+    const weaponMinX = compact ? 120 : this.viewW * 0.22;
+    const weaponMaxX = compact ? actionLeft + 10 : this.viewW * 0.72;
+
+    const checkPoint = (sx: number, sy: number, pad = 28) => {
+      if (sy > this.viewH - 185 - pad && sx < leftEdge + pad) empty.leftPad = true;
+      if (sy > this.viewH - 185 - pad && sx > rightStickLeft - pad) empty.rightStick = true;
+      if (sy > this.viewH - 148 - pad && sx > actionLeft - pad && sx < rightStickLeft + pad) {
+        empty.actionButtons = true;
+      }
+      if (sy > this.viewH - 92 - pad && sx > weaponMinX - pad && sx < weaponMaxX + pad) {
+        empty.weaponBar = true;
+      }
+    };
+
+    const ps = toScreen(this.player.x, this.player.y);
+    checkPoint(ps.x, ps.y, 40);
+
+    for (let i = 0; i < this.zombies.length; i++) {
+      const z = this.zombies[i];
+      const zs = toScreen(z.x, z.y);
+      if (zs.y < this.viewH - 220) continue;
+      checkPoint(zs.x, zs.y, 26);
+      if (empty.leftPad && empty.rightStick && empty.actionButtons && empty.weaponBar) break;
+    }
+
+    return empty;
+  }
+
+  private drawGrenadePreview(ctx: CanvasRenderingContext2D) {
+    const p = this.player;
+    const { targetX, targetY } = this.computeGrenadeThrowParams();
+    const blastR = 182;
+
+    // Parabolic dotted arc from player to landing zone
+    ctx.save();
+    ctx.strokeStyle = 'rgba(251, 146, 60, 0.85)';
+    ctx.lineWidth = 3;
+    ctx.setLineDash([7, 7]);
+    ctx.beginPath();
+    const steps = 18;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const x = p.x + (targetX - p.x) * t;
+      const y = p.y + (targetY - p.y) * t - Math.sin(t * Math.PI) * 95;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // Pulsing blast radius landing circle
+    const pulse = 0.22 + Math.sin(this.time * 10) * 0.08;
+    ctx.setLineDash([10, 6]);
+    ctx.fillStyle = `rgba(249, 115, 22, ${pulse.toFixed(3)})`;
+    ctx.strokeStyle = 'rgba(253, 224, 71, 0.9)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(targetX, targetY, blastR * 0.62, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#fde047';
+    ctx.beginPath();
+    ctx.arc(targetX, targetY, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawHelicopter(ctx: CanvasRenderingContext2D) {
+    const p = this.player;
+    const h = this.heliEvac;
+    const wid = this.save.equippedWeapon;
+    const bob = Math.sin(this.time * 4.5) * 4;
+
+    ctx.save();
+    ctx.translate(p.x, p.y);
+
+    // Large ground shadow cast beneath low-flying helicopter
+    ctx.fillStyle = 'rgba(0,0,0,0.34)';
+    ctx.beginPath();
+    ctx.ellipse(38, 66, 78, 34, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Rotor wash dust ring on the ground
+    ctx.strokeStyle = `rgba(226, 232, 240, ${(0.1 + Math.sin(this.time * 24) * 0.04).toFixed(3)})`;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, 12, 82 + Math.sin(this.time * 28) * 6, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Subtle banking tilt when strafing left/right
+    ctx.translate(0, bob);
+    ctx.rotate(h.bankAngle);
+
+    // Sweeping searchlight cone aimed with player's weapon!
+    ctx.save();
+    ctx.rotate(p.angle);
+    const beam = ctx.createLinearGradient(20, 0, 360, 0);
+    beam.addColorStop(0, 'rgba(254, 249, 195, 0.28)');
+    beam.addColorStop(1, 'rgba(254, 249, 195, 0)');
+    ctx.fillStyle = beam;
+    ctx.beginPath();
+    ctx.moveTo(22, -16);
+    ctx.lineTo(360, -95);
+    ctx.lineTo(360, 95);
+    ctx.lineTo(22, 16);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // Landing skids
+    ctx.strokeStyle = '#09090b';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.moveTo(-40, -34);
+    ctx.lineTo(42, -34);
+    ctx.moveTo(-40, 34);
+    ctx.lineTo(42, 34);
+    ctx.stroke();
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(-38, -34);
+    ctx.lineTo(40, -34);
+    ctx.moveTo(-38, 34);
+    ctx.lineTo(40, 34);
+    ctx.stroke();
+
+    // Tail boom extending upward/back
+    ctx.fillStyle = '#365314';
+    ctx.strokeStyle = '#09090b';
+    ctx.lineWidth = 3;
+    ctx.fillRect(-10, -108, 20, 74);
+    ctx.strokeRect(-10, -108, 20, 74);
+    // Horizontal stabilizer fin
+    ctx.fillStyle = '#3f6212';
+    ctx.fillRect(-30, -94, 60, 12);
+    ctx.strokeRect(-30, -94, 60, 12);
+    // Spinning tail rotor blur
+    ctx.save();
+    ctx.translate(14, -104);
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.55)';
+    ctx.fillRect(-3, -18, 6, 36);
+    ctx.restore();
+
+    // Main military fuselage body
+    ctx.fillStyle = p.hitFlash > 0.2 ? '#f87171' : '#3f6212';
+    ctx.strokeStyle = '#09090b';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.roundRect(-34, -44, 68, 92, 28);
+    ctx.fill();
+    ctx.stroke();
+
+    // Side tactical stripes
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillRect(-32, -8, 64, 9);
+
+    // Armored cockpit glass facing flight direction (bottom edge = forward)
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.roundRect(-24, 16, 48, 26, 12);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(125, 211, 252, 0.45)';
+    ctx.beginPath();
+    ctx.roundRect(-18, 20, 16, 14, 5);
+    ctx.fill();
+
+    // Door gunner turret mount (player aiming & firing weapon 360°!)
+    ctx.save();
+    ctx.rotate(p.angle);
+    ctx.fillStyle = '#1e293b';
+    ctx.beginPath();
+    ctx.arc(0, 0, 15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = wid === 'plasma' ? '#38bdf8' : wid === 'rpg' ? '#ef4444' : '#cbd5e1';
+    ctx.fillRect(6, 2, 28 - p.recoilOffset * 0.4, 8);
+    ctx.strokeRect(6, 2, 28 - p.recoilOffset * 0.4, 8);
+    if (p.muzzleFlash > 0.12) {
+      ctx.fillStyle = wid === 'plasma' ? '#7dd3fc' : '#fef08a';
+      ctx.beginPath();
+      ctx.moveTo(34, -2);
+      ctx.lineTo(34 + 28 * p.muzzleFlash, 6);
+      ctx.lineTo(34, 14);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Flashing red/white aviation beacon lights
+    const blink = Math.floor(this.time * 5) % 2 === 0;
+    ctx.fillStyle = blink ? '#ef4444' : '#7f1d1d';
+    ctx.beginPath();
+    ctx.arc(-32, -14, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = !blink ? '#22c55e' : '#14532d';
+    ctx.beginPath();
+    ctx.arc(32, -14, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Spinning Main Rotor Blades with motion-blur disc
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.18)';
+    ctx.beginPath();
+    ctx.arc(0, 0, 108, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.rotate(h.rotorAngle);
+    ctx.fillStyle = 'rgba(24, 24, 27, 0.72)';
+    ctx.fillRect(-108, -4.5, 216, 9);
+    ctx.fillRect(-4.5, -108, 9, 216);
+    ctx.fillStyle = 'rgba(245, 158, 11, 0.65)';
+    ctx.fillRect(-108, -4.5, 12, 9);
+    ctx.fillRect(96, -4.5, 12, 9);
+    ctx.fillRect(-4.5, -108, 9, 12);
+    ctx.fillRect(-4.5, 96, 9, 12);
+    ctx.restore();
+
+    // Central rotor hub
+    ctx.fillStyle = '#18181b';
+    ctx.strokeStyle = '#09090b';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Revive shield glow if active
+    if (p.invulnTimer > 0.4) {
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, 62 + Math.sin(this.time * 16) * 3, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.restore();
   }
 
   private updateDrone(dt: number) {

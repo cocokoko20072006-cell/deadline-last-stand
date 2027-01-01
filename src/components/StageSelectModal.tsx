@@ -1,4 +1,4 @@
-import { Coins, Lock, Skull, X } from 'lucide-react';
+import { Coins, Lock, Plane, Skull, X } from 'lucide-react';
 import { STAGES, t, THEME_LABELS, UI_TEXT } from '../game/data';
 import type { Lang, ThemeId } from '../game/types';
 
@@ -10,7 +10,7 @@ interface StageSelectModalProps {
   onClose: () => void;
 }
 
-const THEME_ORDER: ThemeId[] = ['highway', 'hospital', 'deadcity'];
+const THEME_ORDER: ThemeId[] = ['highway', 'hospital', 'deadcity', 'harbor', 'bunker'];
 
 export function StageSelectModal({
   unlockedStage,
@@ -24,11 +24,11 @@ export function StageSelectModal({
       className="fixed inset-0 z-40 flex items-center justify-center bg-black/82 p-3 backdrop-blur-sm"
       dir={lang === 'ar' ? 'rtl' : 'ltr'}
     >
-      <div className="comic-panel flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-lg">
+      <div className="comic-panel flex max-h-[90dvh] w-full max-w-4xl flex-col overflow-hidden rounded-lg">
         <div className="flex items-center justify-between border-b border-white/12 bg-black/40 px-4 py-2.5">
           <div>
             <h2 className="font-display text-2xl font-extrabold tracking-wide text-amber-400 leading-none">
-              {t(lang, UI_TEXT.stages.en, UI_TEXT.stages.ar)} · 1–30
+              {t(lang, UI_TEXT.stages.en, UI_TEXT.stages.ar)} · 1–50
             </h2>
             <div className="mt-1 text-[11px] text-zinc-400">
               {t(lang, UI_TEXT.farmHint.en, UI_TEXT.farmHint.ar)}
@@ -52,7 +52,11 @@ export function StageSelectModal({
                 ? 'text-amber-400'
                 : theme === 'hospital'
                   ? 'text-sky-400'
-                  : 'text-red-400';
+                  : theme === 'harbor'
+                    ? 'text-cyan-400'
+                    : theme === 'bunker'
+                      ? 'text-yellow-400'
+                      : 'text-red-400';
 
             return (
               <div key={theme}>
@@ -63,6 +67,7 @@ export function StageSelectModal({
                   {list.map((st) => {
                     const locked = st.stage > unlockedStage;
                     const active = st.stage === currentStage;
+                    const isEvac = st.stage % 10 === 0;
                     return (
                       <button
                         key={st.stage}
@@ -92,9 +97,11 @@ export function StageSelectModal({
                               <Coins className="h-2.5 w-2.5" />
                               {st.cashBonus}
                             </span>
-                            {st.isBossStage && (
+                            {isEvac ? (
+                              <Plane className="absolute -top-1 -right-1 h-4 w-4 rounded-full bg-amber-400 p-0.5 text-zinc-950" />
+                            ) : st.isBossStage ? (
                               <Skull className="absolute -top-1 -right-1 h-3.5 w-3.5 rounded-full bg-zinc-950 p-0.5 text-red-400" />
-                            )}
+                            ) : null}
                           </>
                         )}
                       </button>

@@ -24,7 +24,7 @@ export type ZombieType =
   | 'phantom'
   | 'boss';
 
-export type ThemeId = 'highway' | 'hospital' | 'deadcity';
+export type ThemeId = 'highway' | 'hospital' | 'deadcity' | 'harbor' | 'bunker';
 
 export type UpgradeId = 'maxHp' | 'speed' | 'magnet' | 'shield' | 'grenadeCap';
 
@@ -207,11 +207,14 @@ export interface Grenade {
   vx: number;
   vy: number;
   vz: number;
+  angle: number;
+  vAngle: number;
   fuse: number;
   maxFuse: number;
   radius: number;
   damage: number;
   beepCd: number;
+  hasBounced: boolean;
 }
 
 export interface AcidPuddle {
@@ -288,6 +291,21 @@ export interface FloatingText {
   maxLife: number;
 }
 
+export interface HeliEvacInfo {
+  active: boolean;
+  timeLeft: number;
+  totalTime: number;
+  nextCityEn: string;
+  nextCityAr: string;
+}
+
+export interface ControlOcclusion {
+  leftPad: boolean;
+  rightStick: boolean;
+  actionButtons: boolean;
+  weaponBar: boolean;
+}
+
 export interface HudSnapshot {
   mode: GameMode;
   stage: number;
@@ -349,4 +367,17 @@ export interface HudSnapshot {
     cryo: number;
     doublecash: number;
   };
+  heliEvac: HeliEvacInfo | null;
+  occlusion: ControlOcclusion;
+  coop?: {
+    active: boolean;
+    role: 'host' | 'guest';
+    roomCode: string;
+    mateName: string;
+    mateHp: number;
+    mateMaxHp: number;
+    mateDowned: boolean;
+    localDowned: boolean;
+    difficultyBoostPct: number;
+  } | null;
 }

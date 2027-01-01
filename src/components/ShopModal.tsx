@@ -70,7 +70,7 @@ export function ShopModal({
       className="fixed inset-0 z-40 flex items-center justify-center bg-black/78 backdrop-blur-sm safe-screen-pad"
       dir={lang === 'ar' ? 'rtl' : 'ltr'}
     >
-      <div className="comic-panel flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-lg">
+      <div className="comic-panel flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-lg">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/12 bg-black/40 px-4 py-2.5">
           <div className="flex items-center gap-3">

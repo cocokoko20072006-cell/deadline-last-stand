@@ -12,6 +12,7 @@ import type {
 
 export const WORLD_WIDTH = 1760;
 export const WORLD_HEIGHT = 1080;
+export const MAX_STAGE = 50;
 
 export const WEAPON_ORDER: WeaponId[] = [
   'pistol',
@@ -330,6 +331,32 @@ const CITY_NAMES: Array<[string, string]> = [
   ['Zone 30 · Last Stand', 'المنطقة 30 · الصمود الأخير'],
 ];
 
+const HARBOR_NAMES: Array<[string, string]> = [
+  ['Pier 31 · Fog Dock', 'الرصيف 31 · مرسى الضباب'],
+  ['Pier 32 · Rust Containers', 'الرصيف 32 · الحاويات الصدئة'],
+  ['Pier 33 · Oil Spill', 'الرصيف 33 · تسرب النفط'],
+  ['Pier 34 · Crane Shadow', 'الرصيف 34 · ظل الرافعة'],
+  ['Pier 35 · Dark Cargo', 'الرصيف 35 · الشحنة المظلمة'],
+  ['Pier 36 · Flooded Slip', 'الرصيف 36 · الممر المغمور'],
+  ['Pier 37 · Dead Freight', 'الرصيف 37 · سفينة الأشباح'],
+  ['Pier 38 · Siren Wharf', 'الرصيف 38 · رصيف الصفارات'],
+  ['Pier 39 · Storm Break', 'الرصيف 39 · كاسر العاصفة'],
+  ['Pier 40 · Harbor Evac', 'الرصيف 40 · إخلاء الميناء'],
+];
+
+const BUNKER_NAMES: Array<[string, string]> = [
+  ['Sector 41 · Blast Gate', 'القطاع 41 · بوابة التفجير'],
+  ['Sector 42 · Lead Hall', 'القطاع 42 · بهو الرصاص'],
+  ['Sector 43 · Reactor Deck', 'القطاع 43 · سطح المفاعل'],
+  ['Sector 44 · Fallout Shaft', 'القطاع 44 · نفق الإشعاع'],
+  ['Sector 45 · Vault Door', 'القطاع 45 · باب الخزنة'],
+  ['Sector 46 · Cryo Tubes', 'القطاع 46 · أنابيب التجميد'],
+  ['Sector 47 · Red Siren', 'القطاع 47 · الإنذار الأحمر'],
+  ['Sector 48 · Command Core', 'القطاع 48 · مركز القيادة'],
+  ['Sector 49 · Final Seal', 'القطاع 49 · الختم الأخير'],
+  ['Sector 50 · Zero Dawn', 'القطاع 50 · الفجر الصفر'],
+];
+
 const BOSS_NAMES: Record<number, [string, string]> = {
   5: ['IRON JAW', 'الفك الحديدي'],
   10: ['HIGHWAY REAPER', 'حاصد الطريق'],
@@ -337,66 +364,82 @@ const BOSS_NAMES: Record<number, [string, string]> = {
   20: ['WARDENS COLLAPSE', 'وحش الحجر'],
   25: ['CRIMSON TITAN', 'عملاق الدم'],
   30: ['OVERLORD OMEGA', 'الزعيم أوميغا'],
+  35: ['KRAKEN BRUTE', 'وحش الميناء'],
+  40: ['STORM ADMIRAL', 'أدميرال العاصفة'],
+  45: ['CORE WARDEN', 'حارس المفاعل'],
+  50: ['OMEGA ARCHITECT', 'مهندس أوميغا'],
 };
 
 function buildStages(): StageConfig[] {
   const list: StageConfig[] = [];
-  for (let s = 1; s <= 30; s++) {
+  for (let s = 1; s <= MAX_STAGE; s++) {
     const theme: ThemeId =
-      s <= 10 ? 'highway' : s <= 20 ? 'hospital' : 'deadcity';
+      s <= 10
+        ? 'highway'
+        : s <= 20
+          ? 'hospital'
+          : s <= 30
+            ? 'deadcity'
+            : s <= 40
+              ? 'harbor'
+              : 'bunker';
     const idx = (s - 1) % 10;
     const [name, nameAr] =
       theme === 'highway'
         ? HIGHWAY_NAMES[idx]
         : theme === 'hospital'
           ? HOSPITAL_NAMES[idx]
-          : CITY_NAMES[idx];
+          : theme === 'deadcity'
+            ? CITY_NAMES[idx]
+            : theme === 'harbor'
+              ? HARBOR_NAMES[idx]
+              : BUNKER_NAMES[idx];
     const isBossStage = s % 5 === 0;
     const waves: StageWaveConfig[] = [];
 
-    const baseWalkers = 8 + Math.floor(s * 1.75);
-    const waveCount = isBossStage ? 3 : s <= 2 ? 2 : 3;
+    const baseWalkers = 8 + Math.floor(Math.min(s, 35) * 1.65) + Math.max(0, s - 35);
+    const waveCount = isBossStage ? 3 : s <= 2 ? 2 : s >= 35 ? 4 : 3;
 
     for (let w = 1; w <= waveCount; w++) {
       const counts: StageWaveConfig['counts'] = {};
-      const factor = 1 + (w - 1) * 0.42;
-      counts.walker = Math.round(baseWalkers * factor * (s > 16 ? 0.9 : 1));
+      const factor = 1 + (w - 1) * 0.4;
+      counts.walker = Math.round(baseWalkers * factor * (s > 16 ? 0.85 : 1));
       if (s >= 1) {
-        counts.runner = Math.round((s === 1 ? 2 : 3 + s * 0.62) * (w >= 2 ? 1.3 : 0.85));
+        counts.runner = Math.round((s === 1 ? 2 : 3 + Math.min(s, 40) * 0.56) * (w >= 2 ? 1.3 : 0.85));
       }
       if (s >= 2) {
-        counts.brute = Math.max(1, Math.round((s - 0.5) * 0.36 * (w / 1.8)));
+        counts.brute = Math.max(1, Math.round((s - 0.5) * 0.34 * (w / 1.9)));
       }
       if (s >= 3) {
-        counts.spitter = Math.max(1, Math.round((s - 1.5) * 0.32 * (w === waveCount ? 1.4 : 0.9)));
+        counts.spitter = Math.max(1, Math.round((s - 1.5) * 0.28 * (w === waveCount ? 1.35 : 0.9)));
       }
       if (s >= 5) {
-        counts.exploder = Math.max(1, Math.round((s - 3) * 0.3 * (w >= 2 ? 1.35 : 0.75)));
+        counts.exploder = Math.max(1, Math.round((s - 3) * 0.26 * (w >= 2 ? 1.3 : 0.75)));
       }
       if (s >= 4) {
-        counts.leaper = Math.max(1, Math.round((s - 2.5) * 0.28 * (w >= 2 ? 1.25 : 0.8)));
+        counts.leaper = Math.max(1, Math.round((s - 2.5) * 0.25 * (w >= 2 ? 1.25 : 0.8)));
       }
       if (s >= 6) {
-        counts.riot = Math.max(1, Math.round((s - 4.5) * 0.24 * (w === waveCount ? 1.3 : 0.85)));
+        counts.riot = Math.max(1, Math.round((s - 4.5) * 0.22 * (w === waveCount ? 1.25 : 0.85)));
       }
       if (s >= 11) {
-        counts.stalker = Math.max(1, Math.round((s - 9.5) * 0.26 * (w >= 2 ? 1.25 : 0.8)));
+        counts.stalker = Math.max(1, Math.round((s - 9.5) * 0.23 * (w >= 2 ? 1.22 : 0.8)));
       }
       if (s >= 16) {
-        counts.medic = Math.max(1, Math.round((s - 14.5) * 0.16 * (w === waveCount ? 1.2 : 0.75)));
+        counts.medic = Math.max(1, Math.round((s - 14.5) * 0.14 * (w === waveCount ? 1.2 : 0.75)));
       }
       if (s >= 21) {
-        counts.juggernaut = Math.max(1, Math.round((s - 19.5) * 0.18 * (w >= 2 ? 1.2 : 0.75)));
+        counts.juggernaut = Math.max(1, Math.round((s - 19.5) * 0.15 * (w >= 2 ? 1.18 : 0.75)));
       }
       if (s >= 26) {
-        counts.phantom = Math.max(1, Math.round((s - 24.5) * 0.18 * (w === waveCount ? 1.25 : 0.8)));
+        counts.phantom = Math.max(1, Math.round((s - 24.5) * 0.14 * (w === waveCount ? 1.2 : 0.8)));
       }
       if (isBossStage && w === waveCount) {
         const [bn, bnAr] = BOSS_NAMES[s] || ['TITAN', 'العملاق'];
         counts.boss = 1;
         waves.push({
           counts,
-          spawnInterval: Math.max(0.32, 0.85 - s * 0.019),
+          spawnInterval: Math.max(0.28, 0.85 - s * 0.015),
           hordeBurst: true,
           bossName: bn,
           bossNameAr: bnAr,
@@ -404,7 +447,7 @@ function buildStages(): StageConfig[] {
       } else {
         waves.push({
           counts,
-          spawnInterval: Math.max(0.32, 0.95 - s * 0.02 - w * 0.05),
+          spawnInterval: Math.max(0.28, 0.95 - s * 0.016 - w * 0.045),
           hordeBurst: w === waveCount && s >= 3,
         });
       }
@@ -416,13 +459,13 @@ function buildStages(): StageConfig[] {
       name,
       nameAr,
       isBossStage,
-      hpScale: 1.12 + (s - 1) * 0.2,
-      speedScale: 1.04 + Math.min(0.45, (s - 1) * 0.019),
-      cashBonus: 75 + s * 30 + (isBossStage ? 210 : 0),
+      hpScale: 1.12 + (s - 1) * 0.19,
+      speedScale: 1.04 + Math.min(0.54, (s - 1) * 0.015),
+      cashBonus: 75 + s * 32 + (isBossStage ? 220 : 0),
       waves,
-      barrelCount: theme === 'deadcity' ? 6 : 4,
+      barrelCount: theme === 'deadcity' || theme === 'bunker' ? 6 : 5,
       crateCount: isBossStage ? 4 : 3,
-      toxicBarrels: theme === 'deadcity',
+      toxicBarrels: theme === 'deadcity' || theme === 'bunker',
     });
   }
   return list;
@@ -434,6 +477,8 @@ export const THEME_LABELS: Record<ThemeId, { en: string; ar: string }> = {
   highway: { en: 'Abandoned Highway · Dusk', ar: 'الطريق المهجور · الغسق' },
   hospital: { en: 'Quarantine Hospital · Night', ar: 'مستشفى الحجر · الليل' },
   deadcity: { en: 'Dead City Core · Blood Moon', ar: 'قلب المدينة · قمر الدم' },
+  harbor: { en: 'Cursed Harbor · Storm Fog', ar: 'الميناء الملعون · ضباب العاصفة' },
+  bunker: { en: 'Zero Bunker · Nuclear Dawn', ar: 'المخبأ الصفر · الفجر النووي' },
 };
 
 export function t(lang: Lang, en: string, ar: string): string {
