@@ -11,7 +11,7 @@ android {
         applicationId = "com.deadline.laststand"
         minSdk = 24
         targetSdk = 36
-        versionCode = 12
+        versionCode = 14
         versionName = "1.92"
     }
 
