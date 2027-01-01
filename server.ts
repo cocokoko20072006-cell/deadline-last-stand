@@ -195,8 +195,18 @@ async function startServer() {
 
   const server = http.createServer(app);
 
-  // Real WebSocket server for 2-player online Co-op on the same HTTP port (/ws)
-  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 256 * 1024 });
+  // Real WebSocket server for 2-player online Co-op on `/ws` only.
+  // Using `noServer: true` prevents `ws` from destroying Vite's HMR upgrade requests.
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
+
+  server.on('upgrade', (req, socket, head) => {
+    const pathname = (req.url || '').split('?')[0];
+    if (pathname === '/ws') {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit('connection', ws, req);
+      });
+    }
+  });
 
   wss.on('connection', (ws) => {
     let alive = true;
@@ -415,8 +425,13 @@ async function startServer() {
 
   // Mount Vite middleware in dev or serve built SPA in production
   if (!IS_PROD) {
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: !hmrDisabled,
+        ws: { server },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
